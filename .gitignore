@@ -1,0 +1,10 @@
+.env
+.tiny-agent/
+__pycache__/
+.venv/
+NOTES.md
+.loom/
+*.swp
+out/
+.pytest_cache/
+PLAN.md
