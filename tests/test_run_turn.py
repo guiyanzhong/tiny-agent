@@ -1,4 +1,4 @@
-"""run_turn 集成测试：fake streaming client，不碰 GPU/网络。"""
+"""run_turn integration tests: fake streaming client, no GPU/network touched."""
 import asyncio
 import json
 import os
@@ -21,7 +21,7 @@ def _tmp_cwd(tmp_path, monkeypatch):
 
 
 class _AsyncStream:
-    """模拟 openai AsyncStream:async for 迭代 + close()。"""
+    """Simulates the openai AsyncStream: async-for iteration + close()."""
 
     def __init__(self, items):
         self._it = iter(items)
@@ -98,7 +98,7 @@ def _usage_chunk(prompt=100, completion=10):
 class _FakeCompletions:
     def __init__(self, responses):
         self._responses = list(responses)
-        self.calls = []  # 记录每次 create 的 kwargs(messages 当时深拷贝,后续追加不污染断言)
+        self.calls = []  # record kwargs of each create call (messages deep-copied at the time, later appends don't pollute assertions)
 
     async def create(self, **kw):
         import copy
@@ -107,7 +107,7 @@ class _FakeCompletions:
 
 
 class FakeClient:
-    """按序返回预设的 chunk 列表；每个元素是一轮响应的 async chunk 迭代器。"""
+    """Returns preset chunk lists in order; each element is an async chunk iterator for one round of response."""
 
     def __init__(self, responses):
         self.chat = SimpleNamespace(completions=_FakeCompletions(responses))
@@ -228,9 +228,9 @@ def test_spawn_subagent_returns_summary():
         [_tc_chunk(0, "spawn_subagent",
                    '{"task": "count files", "context": "ctx"}', "c_sub"),
          _usage_chunk()],
-        # sub-agent 自己的响应（同一个 fake client）
+        # the sub-agent's own response (same fake client)
         [_content_chunk("sub result: 2 files"), _usage_chunk()],
-        # 主 agent 最终回复
+        # the main agent's final reply
         [_content_chunk("final"), _usage_chunk()],
     ])
     messages = _run(client)
@@ -243,8 +243,8 @@ def test_auto_compact_writes_notes_md(tmp_path, monkeypatch):
     monkeypatch.setattr(agent, "CTX_BUDGET", 100)
     monkeypatch.setattr(agent, "PRESSURE_RATIO", 0.5)
     monkeypatch.setattr(agent, "AUTO_COMPACT", True)
-    # 第一轮: 一个工具调用 + usage 60 >= 100*0.5 → 工具执行后压力检查触发 compact
-    # 第二轮: 模型返回状态摘要文本 → agent.py 写入 NOTES.md → 停止
+    # round 1: one tool call + usage 60 >= 100*0.5 → pressure check triggers compact after tool execution
+    # round 2: model returns status-summary text → agent.py writes NOTES.md → stops
     open("f.txt", "w").write("x")
     client = FakeClient([
         [_tc_chunk(0, "read_file", '{"path": "f.txt"}', "c0"), _usage_chunk(prompt=60)],
@@ -253,13 +253,13 @@ def test_auto_compact_writes_notes_md(tmp_path, monkeypatch):
     messages = _run(client)
     assert os.path.isfile("NOTES.md")
     assert "SNAPSHOT" in open("NOTES.md").read()
-    # compact 指令以 user 消息注入
+    # compact instruction injected as a user message
     assert any(m.get("role") == "user" and "state snapshot" in str(m.get("content", ""))
                for m in messages)
 
 
 def test_manual_compact_omits_tools():
-    """compact 迭代不传 tools:模型只能回纯文本,服务端不会再解析巨型 tool-call JSON。"""
+    """compact iteration passes no tools: the model can only reply plain text, the server won't parse giant tool-call JSON again."""
     client = FakeClient([[_content_chunk("SNAPSHOT\nSNAPSHOT_COMPLETE"), _usage_chunk()]])
     messages = [{"role": "system", "content": "sys"}]
     asyncio.run(agent.run_turn(client, messages, agent.COMPACT_PROMPT, compact=True))
@@ -268,7 +268,7 @@ def test_manual_compact_omits_tools():
 
 
 def test_compact_empty_reply_retries():
-    """compact 拿到空回复时催促重试,而不是直接失败。"""
+    """When compact gets an empty reply, urge a retry instead of failing outright."""
     client = FakeClient([
         [_content_chunk(""), _usage_chunk()],
         [_content_chunk("SNAPSHOT-2\nSNAPSHOT_COMPLETE"), _usage_chunk()],
@@ -291,7 +291,7 @@ def test_compact_length_truncation_preserves_previous_notes():
 
 
 def test_compact_missing_finish_with_completion_marker_is_compatible():
-    """缺少 finish_reason 的旧后端:流干净结束且有完成标记时仍接受。"""
+    """Legacy backends missing finish_reason: still accepted when the stream ends cleanly with a completion marker."""
     client = FakeClient([[_content_chunk("SNAPSHOT-no-finish\nSNAPSHOT_COMPLETE"), _usage_chunk()]])
     messages = [{"role": "system", "content": "sys"}]
     asyncio.run(agent.run_turn(client, messages, agent.COMPACT_PROMPT, compact=True))
@@ -334,7 +334,7 @@ def test_compact_write_failure_preserves_previous_notes(monkeypatch):
 
 
 def test_compact_stream_error_preserves_previous_notes(monkeypatch):
-    """断流/API 错误不发布快照;重试预算耗尽后上一版仍保留。"""
+    """Stream breaks/API errors don't publish snapshots; the previous version survives after retry budget is exhausted."""
     import httpx
 
     monkeypatch.setattr(agent, "AUTO_COMPACT_MAX_ITER", 1)
@@ -401,7 +401,7 @@ def test_new_reports_notes_restore_only_when_notes_exist(tmp_path):
 
 
 def test_llm_error_preserves_status():
-    """API 错误:伪 Error 消息不进 session,_STATUS 不被清零。"""
+    """API errors: pseudo Error messages don't enter the session, _STATUS isn't zeroed."""
     import httpx
 
     class _ErrCompletions:
@@ -416,14 +416,14 @@ def test_llm_error_preserves_status():
     assert not any(m.get("role") == "assistant" for m in messages)
 
 
-# ---------- IO:插话注入与取消 ----------
+# ---------- IO: steer injection and cancellation ----------
 
 
 class FakeIO(agent.IO):
-    """收集输出、按批次预置插话队列的测试 IO。
+    """Test IO that collects output and presets the steer queue by batch.
 
-    steers 是"每次 take_steers 调用返回的一批"的列表,
-    用来模拟插话在 turn 中途才到达的时序。
+    steers is a list of "batches returned per take_steers call",
+    simulating steers arriving mid-turn.
     """
 
     def __init__(self, steers=None):
@@ -441,13 +441,13 @@ class FakeIO(agent.IO):
         return len(self._steers)
 
     def add_steer(self, text):
-        self._steers.append([text])  # 一个元素 = 一次 take_steers 返回的一批
+        self._steers.append([text])  # one element = one batch returned by one take_steers call
 
 
 def test_steer_injected_at_iteration_boundary():
-    """运行中排队的插话在下一迭代边界注入为 user 消息。"""
+    """Steers queued while running are injected as user messages at the next iteration boundary."""
     open("a.txt", "w").write("AAA")
-    io = FakeIO(steers=[[], ["顺便看下 b.txt"]])  # 第一轮无插话,工具跑完后到达
+    io = FakeIO(steers=[[], ["顺便看下 b.txt"]])  # no steer in round 1, arrives after tools finish
     client = FakeClient([
         [_tc_chunk(0, "read_file", '{"path": "a.txt"}', "call_a"), _usage_chunk()],
         [_content_chunk("done."), _usage_chunk()],
@@ -460,11 +460,11 @@ def test_steer_injected_at_iteration_boundary():
 
 
 def test_tail_steer_continues_run():
-    """收尾插话:模型交回控制权时队列非空 → 不交回,注入后当场继续回答。
+    """Tail steers: queue non-empty when the model returns control → don't hand back, inject and continue answering on the spot.
 
-    回归:此前尾巴插话会泄漏到下一次 run(实测延迟 3 小时才"凭空重发")。"""
+    Regression: tail steers used to leak into the next run (observed 'phantom resend' 3 hours later)."""
     class _TailCompletions(_FakeCompletions):
-        """第 1 次 create 结束时模拟用户在收尾流式期间发插话(run 仍在跑)。"""
+        """Simulate the user steering during the closing stream of the 1st create call (run still active)."""
         def __init__(self, responses, io):
             super().__init__(responses)
             self._io = io
@@ -487,19 +487,19 @@ def test_tail_steer_continues_run():
     roles = [m["role"] for m in messages]
     assert roles == ["system", "user", "assistant", "user", "assistant"]
     assert messages[3]["content"] == "顺便看下 b.txt"
-    assert io.pending_steers() == 0  # 队列清空:两次运行之间恒空
+    assert io.pending_steers() == 0  # queue drained: always empty between runs
 
 
 def test_steer_drained_at_run_end():
-    """兜底:插话在最后一次队列检查后到达(如中断窗口)→ run 结束时落账为正式 user 消息,不丢失。"""
+    """Backstop: a steer arriving after the last queue check (e.g. interrupt window) → committed as a proper user message at run end, not lost."""
     class _CancelCompletions(_FakeCompletions):
         def __init__(self, responses, io):
             super().__init__(responses)
             self._io = io
 
         async def create(self, **kw):
-            self._io.add_steer("先别动了")  # 插话在本次调用期间到达
-            raise asyncio.CancelledError  # 随即 run 被取消:边界注入来不及,只能靠收尾兜底
+            self._io.add_steer("先别动了")  # the steer arrives during this call
+            raise asyncio.CancelledError  # then the run is cancelled: boundary injection too late, only the closing backstop can save it
 
     io = FakeIO()
     client = SimpleNamespace(chat=SimpleNamespace(completions=_CancelCompletions([
@@ -507,12 +507,12 @@ def test_steer_drained_at_run_end():
     ], io)))
     messages = [{"role": "system", "content": "sys"}]
     asyncio.run(agent.run_turn(client, messages, "go", io=io))
-    assert messages[-1]["content"] == "先别动了"  # 落账可见,并入下次回答
+    assert messages[-1]["content"] == "先别动了"  # visible in the ledger, merged into the next answer
     assert io.pending_steers() == 0
 
 
 def test_cancel_between_tool_calls(monkeypatch):
-    """串行 tool call 之间取消任务:剩余调用补 interrupted,协议不破。"""
+    """Cancelling the task between serial tool calls: remaining calls get interrupted receipts, protocol unbroken."""
     io = FakeIO()
 
     async def _scenario():
@@ -523,15 +523,15 @@ def test_cancel_between_tool_calls(monkeypatch):
             nonlocal calls
             calls += 1
             if calls == 1:
-                inner.cancel()  # 第一个完成后挂起取消,第二个 await 点落地
+                inner.cancel()  # pend cancellation after the first completes, landing at the second await point
             else:
-                await asyncio.sleep(0)  # 模拟真实 dispatch 必有 await 点
+                await asyncio.sleep(0)  # simulate the await point a real dispatch always has
             return "r"
 
         monkeypatch.setattr(agent, "_dispatch_tool", dispatch_then_cancel)
         return await inner
 
-    # 第二个调用含写 → 整批走串行路径,时序确定
+    # the second call contains a write → the whole batch takes the serial path, timing deterministic
     tcs = [
         {"id": "c0", "function": {"name": "read_file", "arguments": '{"path":"a"}'}},
         {"id": "c1", "function": {"name": "write_file", "arguments": '{"path":"b","content":"x"}'}},
@@ -558,7 +558,7 @@ def test_direct_shell_timeout_shows_partial_output(monkeypatch):
 
 
 def test_cancel_mid_stream_interrupts():
-    """流式途中取消任务:半截消息不落库,turn 结束。"""
+    """Cancelling the task mid-stream: half-written messages aren't committed, the turn ends."""
     io = FakeIO()
 
     class _CancellingCompletions:
@@ -577,7 +577,7 @@ def test_cancel_mid_stream_interrupts():
                     self.n += 1
                     if self.n == 2:
                         outer.cancel()
-                        await asyncio.sleep(0)  # 让 pending cancel 在此 await 点落地
+                        await asyncio.sleep(0)  # let the pending cancel land at this await point
                     try:
                         return next(it)
                     except StopIteration:
@@ -592,14 +592,14 @@ def test_cancel_mid_stream_interrupts():
     messages = [{"role": "system", "content": "sys"}]
     asyncio.run(agent.run_turn(client, messages, "go", io=io))
     roles = [m["role"] for m in messages]
-    assert roles == ["system", "user"]  # 半截 assistant 消息被丢弃,协议不破
+    assert roles == ["system", "user"]  # the half-written assistant message is discarded, protocol unbroken
 
 
-# ---------- B2 工具协议:参数校验、独立回执、重复写入拦截 ----------
+# ---------- B2 tool protocol: argument validation, independent receipts, duplicate-write interception ----------
 
 
 def test_bash_empty_object_args_gets_error_receipt():
-    """bash {} 不应崩掉整轮:每个调用有独立错误回执,turn 继续。"""
+    """bash {} must not crash the whole turn: each call gets an independent error receipt, the turn continues."""
     client = FakeClient([
         [_tc_chunk(0, "bash", "{}", "c0"), _usage_chunk()],
         [_content_chunk("done"), _usage_chunk()],
@@ -613,7 +613,7 @@ def test_bash_empty_object_args_gets_error_receipt():
 
 
 def test_array_args_get_error_receipt_not_crash():
-    """read_file 参数为 []:合法 JSON 但不是 object,摘要阶段不得抛 AttributeError。"""
+    """read_file with [] arguments: valid JSON but not an object — the summarization phase must not throw AttributeError."""
     client = FakeClient([
         [_tc_chunk(0, "read_file", "[]", "c0"), _usage_chunk()],
         [_content_chunk("done"), _usage_chunk()],
@@ -626,8 +626,8 @@ def test_array_args_get_error_receipt_not_crash():
 
 
 def test_write_then_invalid_bash_both_get_receipts():
-    """第一个 write_file 成功、第二个 bash {} 参数错:两个回执都必须存在,
-    下一请求协议完整;写操作只发生一次。"""
+    """First write_file succeeds, second bash {} has bad arguments: both receipts must exist,
+    the next request's protocol intact; the write happens only once."""
     client = FakeClient([
         [_tc_chunk(0, "write_file", '{"path":"w.txt","content":"x"}', "c0"),
          _tc_chunk(1, "bash", "{}", "c1"),
@@ -644,7 +644,7 @@ def test_write_then_invalid_bash_both_get_receipts():
 
 
 def test_missing_required_arg_gets_error_receipt():
-    """agent 层工具(load_skill)缺 required 参数也要有回执,不抛 KeyError。"""
+    """Agent-level tools (load_skill) missing required parameters also get receipts, no KeyError."""
     client = FakeClient([
         [_tc_chunk(0, "load_skill", "{}", "c0"), _usage_chunk()],
         [_content_chunk("done"), _usage_chunk()],
@@ -657,7 +657,7 @@ def test_missing_required_arg_gets_error_receipt():
 
 
 def test_tool_crash_still_produces_receipt(monkeypatch):
-    """工具内部意外异常(非取消)转为 Error 回执;整轮不崩,后续请求协议完整。"""
+    """Unexpected internal tool exceptions (not cancellation) become Error receipts; the turn doesn't crash, later requests stay protocol-intact."""
 
     async def boom(_command, cwd=None):
         raise RuntimeError("executor exploded")
@@ -675,8 +675,8 @@ def test_tool_crash_still_produces_receipt(monkeypatch):
 
 
 def test_repeat_write_blocked_before_limit_execution(monkeypatch):
-    """同一 write_file 调用重复到上限时,第 N 次在执行前拦截:
-    副作用次数 = REPEAT_LIMIT - 1,而不是先写再停。"""
+    """When the same write_file call repeats to the limit, the Nth is intercepted before execution:
+    side effects = REPEAT_LIMIT - 1, rather than writing first then stopping."""
     real_write = tools._write_file
     writes = []
 
@@ -694,15 +694,15 @@ def test_repeat_write_blocked_before_limit_execution(monkeypatch):
         [_content_chunk("unreachable"), _usage_chunk()],
     ])
     messages = _run(client)
-    assert len(writes) == 2  # 第三次在执行前拦截
+    assert len(writes) == 2  # the third is intercepted before execution
     tool_msgs = [m for m in messages if m["role"] == "tool"]
     assert len(tool_msgs) == 3
     assert "repeated" in tool_msgs[2]["content"]
-    assert messages[-1]["role"] == "tool"  # runaway 交回控制权,不再有最终文本
+    assert messages[-1]["role"] == "tool"  # runaway hands back control, no final text
 
 
 def test_repeat_read_still_executes_before_limit(monkeypatch):
-    """只读重复:前两次照跑,第三次拦截。"""
+    """Read-only repetition: first two run normally, the third is intercepted."""
     open("a.txt", "w").write("AAA")
     monkeypatch.setattr(agent, "REPEAT_LIMIT", 3)
     args = '{"path":"a.txt"}'
@@ -718,7 +718,7 @@ def test_repeat_read_still_executes_before_limit(monkeypatch):
     assert "AAA" not in tool_msgs[2]["content"]
 
 
-# ---------- B2 恢复:缺失回执标记未知,不自动重放 ----------
+# ---------- B2 recovery: missing receipts marked unknown, never auto-replayed ----------
 
 
 def _tc(id_, name="write_file", args='{"path":"w.txt","content":"x"}'):
@@ -753,7 +753,7 @@ def test_repair_missing_receipts_complete_batch_is_noop():
 
 
 def test_repair_missing_receipts_handles_crash_before_any_receipt():
-    """进程在回执前退出:整批悬空,全部补未知标记。"""
+    """Process exits before the receipt: the whole batch dangles, all get unknown markers."""
     msgs = [
         {"role": "assistant", "content": None, "tool_calls": [_tc("c0"), _tc("c1")]},
     ]
@@ -764,7 +764,7 @@ def test_repair_missing_receipts_handles_crash_before_any_receipt():
 
 
 def test_resume_marks_unknown_tool_results(tmp_path):
-    """/resume 恢复缺回执的日志:用户可见警告,内存协议补齐。"""
+    """/resume recovering a log missing receipts: user-visible warning, in-memory protocol backfilled."""
     sess_dir = tmp_path / "sessions"
     sess_dir.mkdir()
     path = sess_dir / "session-broken.jsonl"
@@ -785,11 +785,11 @@ def test_resume_marks_unknown_tool_results(tmp_path):
     assert any("unknown" in line for line in io.lines)
 
 
-# ---------- B2 发送视图修正坏参数,不改历史对象 ----------
+# ---------- B2 send view fixes broken arguments without touching history objects ----------
 
 
 def test_broken_history_tool_args_fixed_in_send_view_only():
-    """坏 arguments 在发送视图修成 {};内存历史保留原样,日志对象不被改写。"""
+    """Broken arguments are fixed to {} in the send view; in-memory history keeps the original, log objects aren't rewritten."""
     broken = '{"path":"NOTES.md","content":"# 报告…'
     client = FakeClient([[_content_chunk("ok"), _usage_chunk()]])
     messages = [
@@ -801,38 +801,38 @@ def test_broken_history_tool_args_fixed_in_send_view_only():
         {"role": "tool", "tool_call_id": "c1", "content": "err"},
     ]
     asyncio.run(agent.run_turn(client, messages, "go"))
-    # 内存历史未被改写
+    # in-memory history not rewritten
     assert messages[1]["tool_calls"][0]["function"]["arguments"] == broken
-    # 发给服务端的视图已修正
+    # the view sent to the server is fixed
     sent = client.chat.completions.calls[0]["messages"]
     assert sent[1]["tool_calls"][0]["function"]["arguments"] == "{}"
-    # 无副作用时视图就是原列表(零拷贝)
+    # with no side effects the view is the original list (zero-copy)
     clean = [{"role": "system", "content": "sys"}]
     assert agent._fixed_history_view(clean, agent.IO()) is clean
 
 
-# ---------- B2 日志写失败可见 ----------
+# ---------- B2 log write failures visible ----------
 
 
 def test_logger_write_failure_is_visible(tmp_path):
     logger = agent.SessionLogger(str(tmp_path), enabled=True)
     logger.start("sys")
-    logger.path = str(tmp_path / "gone" / "session-x.jsonl")  # 目录不存在,append 必失败
+    logger.path = str(tmp_path / "gone" / "session-x.jsonl")  # directory doesn't exist, append must fail
     io = FakeIO()
     client = FakeClient([[_content_chunk("hi"), _usage_chunk()]])
     messages = [{"role": "system", "content": "sys"}]
     asyncio.run(agent.run_turn(client, messages, "go", logger=logger, io=io))
     assert any("not persisted" in line for line in io.lines)
-    assert messages[-1]["content"] == "hi"  # 日志失败不影响对话本身
+    assert messages[-1]["content"] == "hi"  # log failure doesn't affect the conversation itself
 
 
-# ---------- B3 整批预算与发请求前估算 ----------
+# ---------- B3 batch budget and pre-request estimation ----------
 
 
 def test_batch_budget_shrinks_large_parallel_results(monkeypatch):
-    """并行多个大结果:整批硬预算,最长结果缩短且全文落盘可取。"""
+    """Multiple large results in parallel: batch hard budget, longest results shortened with full text spilled to disk."""
     monkeypatch.setattr(agent, "TOOL_BATCH_MAX_CHARS", 4000)
-    big_a = "\n".join(f"aaaa{i:04d}" + "A" * 90 for i in range(100))  # ~10k 多行
+    big_a = "\n".join(f"aaaa{i:04d}" + "A" * 90 for i in range(100))  # ~10k multi-line
     big_b = "\n".join(f"bbbb{i:04d}" + "B" * 90 for i in range(100))
     open("a.txt", "w").write(big_a)
     open("b.txt", "w").write(big_b)
@@ -847,7 +847,7 @@ def test_batch_budget_shrinks_large_parallel_results(monkeypatch):
     total = sum(len(m["content"]) for m in tool_msgs)
     assert total <= 4000
     assert any("full output saved to" in m["content"] for m in tool_msgs)
-    # 全文可从 overflow 取回
+    # full text retrievable from overflow
     saved = [f for f in os.listdir(tools.OVERFLOW_DIR) if f.startswith("tool-")]
     assert saved
     assert any("aaaa0000" in open(os.path.join(tools.OVERFLOW_DIR, f)).read() for f in saved)
@@ -867,9 +867,9 @@ def test_batch_budget_small_results_untouched(monkeypatch):
 
 
 def test_zero_usage_falls_back_to_estimate():
-    """服务器不回 usage:状态行显示估算值,不是 0。"""
+    """Server doesn't return usage: the status line shows an estimate, not 0."""
     io = FakeIO()
-    client = FakeClient([[_content_chunk("hi")]])  # 无 usage chunk
+    client = FakeClient([[_content_chunk("hi")]])  # no usage chunk
     messages = [{"role": "system", "content": "sys"}]
     asyncio.run(agent.run_turn(client, messages, "go", io=io))
     ctx_lines = [line for line in io.lines if "ctx:" in line]
@@ -879,14 +879,14 @@ def test_zero_usage_falls_back_to_estimate():
 
 
 def test_pressure_uses_estimate_when_usage_missing(monkeypatch):
-    """无 usage 且历史已超窗:压力判断用估算触发 compact,不是盲目继续。"""
+    """No usage and history already over the window: pressure judgment uses estimation to trigger compact, not blind continuation."""
     monkeypatch.setattr(agent, "CTX_BUDGET", 200)
     monkeypatch.setattr(agent, "PRESSURE_RATIO", 0.5)
     monkeypatch.setattr(agent, "AUTO_COMPACT", True)
-    big_content = "\n".join(f"line{i} " + "x" * 40 for i in range(200))  # ~10k 字符,估算远超 200*0.5
+    big_content = "\n".join(f"line{i} " + "x" * 40 for i in range(200))  # ~10k chars, estimate far exceeds 200*0.5
     open("big.txt", "w").write(big_content)
     client = FakeClient([
-        [_tc_chunk(0, "read_file", '{"path":"big.txt","limit":400}', "c0")],  # 无 usage
+        [_tc_chunk(0, "read_file", '{"path":"big.txt","limit":400}', "c0")],  # no usage
         [_content_chunk("SNAPSHOT\nSNAPSHOT_COMPLETE"), _usage_chunk(prompt=150)],
     ])
     messages = [{"role": "system", "content": "sys"}]
@@ -896,11 +896,11 @@ def test_pressure_uses_estimate_when_usage_missing(monkeypatch):
     assert os.path.isfile("NOTES.md")
 
 
-# ---------- B5 CLI 回归 ----------
+# ---------- B5 CLI regression ----------
 
 
 def test_steer_with_image_builds_multimodal_message(monkeypatch):
-    """插话和普通输入走同一消息构建:带图插话组装为多模态 content parts。"""
+    """Steers and normal input share the same message construction: steers with images assemble into multimodal content parts."""
     pytest.importorskip("PIL")
     from PIL import Image
     monkeypatch.setattr(agent, "MULTIMODAL", True)
@@ -917,9 +917,9 @@ def test_steer_with_image_builds_multimodal_message(monkeypatch):
     steer_msg = next(m for m in messages if m["role"] == "user" and m is not messages[1])
     assert isinstance(steer_msg["content"], list)
     kinds = [p["type"] for p in steer_msg["content"]]
-    # C3:内存/日志持 image_ref 稳定引用;发送视图在 _fixed_history_view 展开为 data URL
+    # C3: memory/log holds the stable image_ref; the send view expands it into a data URL in _fixed_history_view
     assert "image_ref" in kinds
-    # 发给模型的请求里是展开后的 image_url
+    # the request sent to the model has the expanded image_url
     last_call = client.chat.completions.calls[-1]
     sent = [p for m in last_call["messages"] if isinstance(m.get("content"), list)
             for p in m["content"] if p.get("type") == "image_url"]
@@ -927,9 +927,9 @@ def test_steer_with_image_builds_multimodal_message(monkeypatch):
 
 
 def test_make_terminal_io_non_tty_avoids_prompt_session(monkeypatch):
-    """非 TTY(管道/重定向)不创建 PromptSession:输入输出共用交互能力判断。"""
+    """Non-TTY (pipe/redirect) doesn't create a PromptSession: input and output share the same interactivity judgment."""
     if not agent._PROMPT_TOOLKIT:
-        pytest.skip("prompt_toolkit 未安装")
+        pytest.skip("prompt_toolkit not installed")
     monkeypatch.setattr(agent.sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(agent.sys.stdout, "isatty", lambda: False)
     io = agent._make_terminal_io()
@@ -937,11 +937,11 @@ def test_make_terminal_io_non_tty_avoids_prompt_session(monkeypatch):
 
 
 def test_agent_imports_without_prompt_toolkit():
-    """无 prompt_toolkit 环境:import agent 不得 NameError。"""
+    """Without prompt_toolkit: importing agent must not raise NameError."""
     import subprocess
     code = (
         "import sys\n"
-        "sys.modules['prompt_toolkit'] = None  # None 条目使 import 直接 ImportError\n"
+        "sys.modules['prompt_toolkit'] = None  # a None entry makes import raise ImportError directly\n"
         "import agent\n"
         "print('import-ok')\n"
     )
@@ -951,7 +951,7 @@ def test_agent_imports_without_prompt_toolkit():
 
 
 def test_fake_client_records_deepcopy_of_messages():
-    """假上游记录的是请求当时的深拷贝:后续历史追加不污染第一次请求的快照。"""
+    """The fake upstream records a deep copy at request time: later history appends don't pollute the first request's snapshot."""
     open("a.txt", "w").write("AAA")
     client = FakeClient([
         [_tc_chunk(0, "read_file", '{"path":"a.txt"}', "c0"), _usage_chunk()],
@@ -959,24 +959,24 @@ def test_fake_client_records_deepcopy_of_messages():
     ])
     _run(client)
     first_call_msgs = client.chat.completions.calls[0]["messages"]
-    assert len(first_call_msgs) == 2  # system + user,不含后来追加的 assistant/tool
+    assert len(first_call_msgs) == 2  # system + user, without the later-appended assistant/tool
     assert all(m.get("role") != "tool" for m in first_call_msgs)
 
 
 def test_new_rebuilds_system_prompt_at_session_boundary(tmp_path, monkeypatch):
-    """/new 重建提示:/detect 改配置后,新会话用新提示;旧会话前缀不变。"""
+    """/new rebuilds the prompt: after /detect changes config, new sessions use the new prompt; old session prefixes unchanged."""
     marker = {"v": "PROMPT-V1"}
     monkeypatch.setattr(agent, "_system_prompt", lambda *a, **k: marker["v"])
     logger = agent.SessionLogger(str(tmp_path), enabled=True)
     logger.start("PROMPT-V1")
     io = ReplIO(["/new", "/exit"])
     messages = [{"role": "system", "content": "PROMPT-V1"}]
-    # /detect 之后(模拟):prompt 工厂返回值变了
+    # after /detect (simulated): the prompt factory's return value changed
     marker["v"] = "PROMPT-V2-AFTER-DETECT"
     asyncio.run(agent.repl_loop(None, messages, logger, io, "PROMPT-V1"))
-    # 新 session 文件的 system 是重建后的 V2
+    # the new session file's system is the rebuilt V2
     import glob
-    files = sorted(glob.glob(os.path.join(str(tmp_path), "sessions", "*.jsonl")))  # 文件名含纳秒序号,mtime 可能相同
+    files = sorted(glob.glob(os.path.join(str(tmp_path), "sessions", "*.jsonl")))  # filenames carry nanosecond sequence, mtimes may tie
     assert files
     with open(files[-1], encoding="utf-8") as f:
         lines = [json.loads(x) for x in f if x.strip()]
@@ -984,11 +984,11 @@ def test_new_rebuilds_system_prompt_at_session_boundary(tmp_path, monkeypatch):
     assert sys_msgs[0]["content"] == "PROMPT-V2-AFTER-DETECT"
 
 
-# ---------- C1 状态归属:Session/Run ----------
+# ---------- C1 state ownership: Session/Run ----------
 
 
 def test_sessions_alternate_projects_no_contamination(tmp_path, monkeypatch):
-    """验收:两个项目交替运行,不切 cwd;相对路径写入各自 root,消息互不污染。"""
+    """Acceptance: two projects run alternately without changing cwd; relative writes land in their own roots, messages don't cross-pollute."""
     proj_a = tmp_path / "proj-a"
     proj_b = tmp_path / "proj-b"
     proj_a.mkdir()
@@ -1012,18 +1012,18 @@ def test_sessions_alternate_projects_no_contamination(tmp_path, monkeypatch):
     asyncio.run(agent.run_turn(client_a.__class__([[_content_chunk("again"), _usage_chunk()]]),
                                None, "again", io=FakeIO(), session=sess_a))
 
-    # 各自写到自己的 root,不落在进程 cwd(tmp cwd  fixture)
+    # each writes into its own root, not the process cwd (tmp cwd fixture)
     assert (proj_a / "out.txt").read_text() == "hello"
     assert (proj_b / "out.txt").read_text() == "hello"
     assert not (tmp_path / "out.txt").exists()
-    # 历史互不污染:对方项目的消息不进自己的上下文
+    # histories don't cross-pollute: the other project's messages never enter one's context
     assert all("done-b" not in str(m) for m in sess_a.messages)
     assert all("done-a" not in str(m) for m in sess_b.messages)
     assert sess_a.messages is not sess_b.messages
 
 
 def test_bash_tool_runs_in_session_root(tmp_path):
-    """bash 的工作目录归属 session root,不是进程 cwd。"""
+    """bash working directory belongs to the session root, not the process cwd."""
     proj = tmp_path / "proj"
     proj.mkdir()
     sess = agent.Session(root=str(proj))
@@ -1037,7 +1037,7 @@ def test_bash_tool_runs_in_session_root(tmp_path):
 
 
 def test_concurrent_run_same_root_rejected(tmp_path):
-    """同一 root 已有活跃 run 时,第二轮直接拒绝、不排队、不动历史。"""
+    """When the same root already has an active run, a second round is rejected outright — no queueing, no history mutation."""
     proj = tmp_path / "proj"
     proj.mkdir()
     sess = agent.Session(root=str(proj))
@@ -1076,14 +1076,14 @@ def test_concurrent_run_same_root_rejected(tmp_path):
         n_before = len(sess.messages)
         await agent.run_turn(client, None, "second", io=io2, session=sess)
         assert any("a run is already active" in line for line in io2.lines)
-        assert len(sess.messages) == n_before  # 第二轮没注入任何消息
+        assert len(sess.messages) == n_before  # the second round injected no messages
         await t1
 
     asyncio.run(scenario())
 
 
 def test_different_roots_run_concurrently(tmp_path):
-    """不同项目可以并行:两个 root 的 run 互不阻塞。"""
+    """Different projects can run in parallel: two roots' runs don't block each other."""
     proj_a = tmp_path / "pa"
     proj_b = tmp_path / "pb"
     proj_a.mkdir()
@@ -1105,7 +1105,7 @@ def test_different_roots_run_concurrently(tmp_path):
 
 
 def test_adhoc_run_turn_backward_compatible(tmp_path):
-    """不传 session 的旧调用方式行为不变:消息写回传入列表,工具落在进程 cwd。"""
+    """Legacy call style without session behaves unchanged: messages write back into the passed list, tools land in the process cwd."""
     call = json.dumps({"path": "legacy.txt", "content": "x"})
     client = FakeClient([
         [_tc_chunk(0, "write_file", call, "c0"), _usage_chunk()],
@@ -1113,12 +1113,12 @@ def test_adhoc_run_turn_backward_compatible(tmp_path):
     ])
     messages = [{"role": "system", "content": "sys"}]
     asyncio.run(agent.run_turn(client, messages, "go", io=FakeIO()))
-    assert (tmp_path / "legacy.txt").exists()  # 进程 cwd(tmp cwd fixture)
+    assert (tmp_path / "legacy.txt").exists()  # process cwd (tmp cwd fixture)
     assert messages[-1]["content"] == "done"
 
 
 def test_active_runs_registry_cleaned_after_turn(tmp_path):
-    """run 结束后注册表清空,同 root 可以顺序跑下一轮。"""
+    """Registry cleared after the run ends; the same root can run the next round sequentially."""
     sess = agent.Session(root=str(tmp_path))
     for _ in range(2):
         client = FakeClient([[_content_chunk("ok"), _usage_chunk()]])
@@ -1128,7 +1128,7 @@ def test_active_runs_registry_cleaned_after_turn(tmp_path):
 
 
 def test_session_model_and_budget_per_project(tmp_path):
-    """不同 session 可用不同模型/预算:请求里的 model 字段归属各自 session。"""
+    """Different sessions can use different models/budgets: the model field in requests belongs to its own session."""
     sess_a = agent.Session(root=str(tmp_path / "a"), model="model-aaa", ctx_budget=1000)
     sess_b = agent.Session(root=str(tmp_path / "b"), model="model-bbb", ctx_budget=2000)
     (tmp_path / "a").mkdir()
@@ -1142,7 +1142,7 @@ def test_session_model_and_budget_per_project(tmp_path):
 
 
 def test_compact_notes_written_under_session_root(tmp_path):
-    """compact 快照 NOTES.md 落在 session root,不串到进程 cwd 或其他项目。"""
+    """compact snapshot NOTES.md lands in the session root, not straying into the process cwd or other projects."""
     proj = tmp_path / "proj"
     proj.mkdir()
     sess = agent.Session(root=str(proj))
@@ -1154,8 +1154,8 @@ def test_compact_notes_written_under_session_root(tmp_path):
 
 
 def test_subagent_depth_per_session_not_global():
-    """嵌套深度计数归属 session:两个并行 session 互不占用对方额度。"""
+    """Nesting-depth counting belongs to the session: two parallel sessions don't consume each other's quota."""
     s1 = agent.Session(root="/tmp/x1")
     s2 = agent.Session(root="/tmp/x2")
-    s1.subagent_depth = 1  # s1 已在子代理内
-    assert s2.subagent_depth == 0  # s2 不受影响
+    s1.subagent_depth = 1  # s1 is already inside a sub-agent
+    assert s2.subagent_depth == 0  # s2 unaffected

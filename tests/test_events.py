@@ -1,4 +1,4 @@
-"""C2 结构化事件:run_id/seq 信封、覆盖文本/工具/进度/终态、回放确定性。"""
+"""C2 structured events: run_id/seq envelope, covering text/tools/progress/terminal state, replay determinism."""
 import asyncio
 import copy
 import json
@@ -19,7 +19,7 @@ def _collect(session):
 
 
 def _strip(evts):
-    """去掉每次运行都不同的字段,只留可回放对比的部分。"""
+    """Strip fields that differ per run, keeping only the replay-comparable parts."""
     return [
         {k: v for k, v in e.items() if k not in ("ts", "run_id")}
         for e in evts
@@ -27,21 +27,21 @@ def _strip(evts):
 
 
 def test_event_envelope_and_seq(tmp_path):
-    """每个事件带 run_id/seq;seq 单调递增。"""
+    """Every event carries run_id/seq; seq monotonically increases."""
     sess = agent.Session(root=str(tmp_path))
     events = _collect(sess)
     client = FakeClient([[_content_chunk("hi"), _usage_chunk()]])
     asyncio.run(agent.run_turn(client, None, "go", io=FakeIO(), session=sess))
-    assert events, "应该发出事件"
+    assert events, "should emit events"
     for e in events:
         assert e["run_id"]
         assert "seq" in e and "ts" in e and "type" in e
     seqs = [e["seq"] for e in events]
-    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs), "seq 严格递增"
+    assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs), "seq strictly increasing"
 
 
 def test_events_cover_text_tool_progress_terminal(tmp_path):
-    """一轮带工具的完整运行覆盖:text_delta/tool_start/tool_end/progress/run_end。"""
+    """One full run with tools covers: text_delta/tool_start/tool_end/progress/run_end."""
     sess = agent.Session(root=str(tmp_path))
     events = _collect(sess)
     call = json.dumps({"path": "x.txt", "content": "v"})
@@ -56,11 +56,11 @@ def test_events_cover_text_tool_progress_terminal(tmp_path):
     assert "tool_start" in types
     assert "tool_end" in types
     assert "progress" in types
-    assert types[-1] == "run_end", "唯一终态必须是最后一个事件"
-    assert types.count("run_end") == 1, "唯一终态"
+    assert types[-1] == "run_end", "the single terminal state must be the last event"
+    assert types.count("run_end") == 1, "single terminal state"
     run_end = events[-1]
     assert run_end["status"] == "completed"
-    # tool 事件配对且带工具名
+    # tool events pair up and carry tool names
     starts = [e for e in events if e["type"] == "tool_start"]
     ends = [e for e in events if e["type"] == "tool_end"]
     assert len(starts) == len(ends) == 1
@@ -69,7 +69,7 @@ def test_events_cover_text_tool_progress_terminal(tmp_path):
 
 
 def test_file_delivered_on_write_success(tmp_path):
-    """写文件成功发出 file_delivered,带路径;失败不发。"""
+    """Successful file writes emit file_delivered with path; failures don't."""
     sess = agent.Session(root=str(tmp_path))
     events = _collect(sess)
     call = json.dumps({"path": "delivered.txt", "content": "v"})
@@ -84,12 +84,12 @@ def test_file_delivered_on_write_success(tmp_path):
 
 
 def test_replay_determinism(tmp_path):
-    """验收:同一假流回放两次,事件类型顺序与内容一致(去掉 id/ts)。"""
+    """Acceptance: the same fake stream replayed twice yields identical event type order and content (minus id/ts)."""
     counter = {"n": 0}
 
     def build():
-        # 每次回放用独立项目目录:交付物注册表的版本递增是真实的累积状态,
-        # 回放确定性针对的是事件流本身,不包含跨项目共享的存储状态
+        # each replay uses its own project directory: deliverable registry version increments are real cumulative state;
+        # replay determinism concerns the event stream itself, not storage state shared across projects
         counter["n"] += 1
         proj = tmp_path / f"replay-{counter['n']}"
         proj.mkdir()
@@ -104,7 +104,7 @@ def test_replay_determinism(tmp_path):
         return events, str(proj)
 
     def normalized(evts, root):
-        # 不同回放的项目路径本身不同;把 root 归一化后再比,事件结构/顺序/内容必须一致
+        # project paths differ across replays; compare after normalizing root — event structure/order/content must match
         return json.loads(json.dumps(_strip(evts)).replace(root, "<root>"))
 
     first_evts, first_root = build()
@@ -113,7 +113,7 @@ def test_replay_determinism(tmp_path):
 
 
 def test_cancel_terminates_with_interrupted(tmp_path):
-    """取消收尾:最后一个事件是 run_end(interrupted),之后无事件。"""
+    """Cancellation teardown: the last event is run_end(interrupted), nothing after."""
     sess = agent.Session(root=str(tmp_path))
     events = _collect(sess)
 
@@ -148,7 +148,7 @@ def test_cancel_terminates_with_interrupted(tmp_path):
 
 
 def test_api_error_terminates_with_error(tmp_path):
-    """API 错误收尾:run_end(status=error),唯一终态。"""
+    """API error teardown: run_end(status=error), single terminal state."""
     import httpx
     sess = agent.Session(root=str(tmp_path))
     events = _collect(sess)
@@ -166,10 +166,10 @@ def test_api_error_terminates_with_error(tmp_path):
 
 
 def test_tool_crash_end_event_still_emitted(tmp_path):
-    """工具崩溃:tool_end 仍发出(带 error 标记),run_end 唯一收尾。"""
+    """Tool crash: tool_end still emitted (with error mark), run_end closes uniquely."""
     sess = agent.Session(root=str(tmp_path))
     events = _collect(sess)
-    # 不存在的工具 → dispatch 报错,但仍应有 tool_end
+    # nonexistent tool → dispatch errors, but tool_end should still exist
     call = json.dumps({"command": "echo hi"})
     client = FakeClient([
         [_tc_chunk(0, "no_such_tool", call, "c0"), _usage_chunk()],
@@ -184,7 +184,7 @@ def test_tool_crash_end_event_still_emitted(tmp_path):
 
 
 def test_parallel_tools_each_get_events(tmp_path):
-    """并行只读调用:每个调用各有独立 tool_start/tool_end。"""
+    """Parallel read-only calls: each call gets its own tool_start/tool_end."""
     (tmp_path / "a.txt").write_text("A")
     (tmp_path / "b.txt").write_text("B")
     sess = agent.Session(root=str(tmp_path))

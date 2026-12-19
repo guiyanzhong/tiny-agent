@@ -4,5 +4,5 @@ Pillow>=10.0.0
 starlette>=1.0
 uvicorn>=0.30
 
-# 测试专用
-pyte  # e2e: 模拟终端应答 CPR/DSR
+# test-only
+pyte  # e2e: simulate terminal CPR/DSR answers

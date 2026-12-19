@@ -1,37 +1,37 @@
 #!/usr/bin/env python3
-"""tiny-agent 主循环。
+"""tiny-agent main loop.
 
-用法:
-  python agent.py                    # 交互式 REPL
-  python agent.py "修复 foo.py 的 bug"  # 带初始任务启动
+Usage:
+  python agent.py                    # interactive REPL
+  python agent.py "fix the bug in foo.py"  # start seeded with an initial task
 
-配置优先级: 环境变量 > ~/.config/tiny-agent/.env > 代码默认值。
-不会读取运行目录(即你 cd 进去的项目目录)或仓库根目录的 .env,避免污染。
-可放入 .env 的变量示例:
+Config priority: environment variables > ~/.config/tiny-agent/.env > code defaults.
+It never reads .env from the working directory (the project you cd into) or the repo root, avoiding pollution.
+Example variables for .env:
   TINY_AGENT_BASE_URL=http://192.168.1.10:8080/v1
   TINY_AGENT_MODEL=local
   TINY_AGENT_CTX=49152
-  TINY_AGENT_API_KEY=none      # 专用,避免和 OPENAI_API_KEY 冲突
+  TINY_AGENT_API_KEY=none      # dedicated variable, avoiding conflicts with OPENAI_API_KEY
 
-环境变量:
-  TINY_AGENT_BASE_URL   默认 http://localhost:8080/v1(llama-server)
-  TINY_AGENT_MODEL      默认 local(llama-server 忽略模型名;指向云端 API 时填真实模型名)
-  TINY_AGENT_CTX        上下文预算(token),默认由 llama-server /props 探测,失败时回退 49152
-  TINY_AGENT_API_KEY    API key,默认 none;只读这个变量,不读 OPENAI_API_KEY
-  TINY_AGENT_EXTRA_BODY JSON object,原样传入 OpenAI chat.completions 的 extra_body,用于配置 reasoning/thinking 等后端特定参数
-  TINY_AGENT_SHOW_REASONING 是否显示模型的思考内容(reasoning),默认 1
-  TINY_AGENT_SESSION_AUTOSAVE 是否自动保存 session 到 .tiny-agent/sessions/*.jsonl,默认 1
-  TINY_AGENT_SESSION_KEEP_DAYS 启动时删除 N 天前的有对话 session,默认 90;0=不清理
-  TINY_AGENT_SESSION_KEEP_EMPTY_DAYS 启动时删除 N 天前的空壳 session(无真实用户消息),默认 7;0=不清理
-  恢复: /resume 列出最近 10 个; /resume N 按编号; /resume <path|文件名片段> 指定。
-        恢复后继续续写原 jsonl 文件。
-  TINY_AGENT_MAX_ITERS 单条用户消息的迭代轮数硬上限(兜底),默认 200
-  TINY_AGENT_REPEAT_LIMIT 相同 tool+arguments 重复此次数即判定失控交回控制权,默认 3;0=禁用
+Environment variables:
+  TINY_AGENT_BASE_URL   default http://localhost:8080/v1 (llama-server)
+  TINY_AGENT_MODEL      default local (llama-server ignores the model name; use a real one for cloud APIs)
+  TINY_AGENT_CTX        context budget (tokens), probed from llama-server /props by default, falling back to 49152
+  TINY_AGENT_API_KEY    API key, default none; reads only this variable, never OPENAI_API_KEY
+  TINY_AGENT_EXTRA_BODY JSON object passed verbatim as extra_body to OpenAI chat.completions, for backend-specific params like reasoning/thinking
+  TINY_AGENT_SHOW_REASONING whether to display the model's reasoning, default 1
+  TINY_AGENT_SESSION_AUTOSAVE whether to autosave sessions to .tiny-agent/sessions/*.jsonl, default 1
+  TINY_AGENT_SESSION_KEEP_DAYS delete sessions with real conversation older than N days at startup, default 90; 0=no cleanup
+  TINY_AGENT_SESSION_KEEP_EMPTY_DAYS delete empty-shell sessions (no real user messages) older than N days at startup, default 7; 0=no cleanup
+  Resume: /resume lists the latest 10; /resume N picks by number; /resume <path|filename fragment> specifies one.
+        After resuming, the original jsonl file is appended to.
+  TINY_AGENT_MAX_ITERS hard iteration cap per user message (backstop), default 200
+  TINY_AGENT_REPEAT_LIMIT same tool+arguments repeated this many times is deemed out of control and returns control, default 3; 0=disabled
 
-设计要点:
-- messages 严格 append-only:不改写历史、system prompt 固定 → llama-server 的
-  prefix cache 每轮只需 prefill 新增部分。
-- 上下文用满是预期行为,快满时警告模型写 NOTES.md,然后人来决定重启 session。
+Design notes:
+- messages are strictly append-only: history is never rewritten and the system prompt is fixed → llama-server's
+  prefix cache only needs to prefill the increment each round.
+- filling the context is expected behavior; near-full the model is warned to write NOTES.md, then a human decides whether to restart the session.
 """
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ try:
 except ImportError:
     _PROMPT_TOOLKIT = False
 
-# REPL 命令(以 / 开头),prompt_toolkit 自动补全会显示右侧说明
+# REPL commands (starting with /); prompt_toolkit autocomplete shows the descriptions on the right
 COMMANDS = ["/new", "/resume", "/paste", "/compact", "/skill", "/status", "/detect", "/help", "/exit", "/quit"]
 COMMAND_HELP = {
     "/new": "Start a new session",
@@ -79,7 +79,7 @@ COMMAND_HELP = {
 
 
 def completions_for(text: str) -> list[tuple[str, str, str]]:
-    """返回 (insert, display, meta) 候选。"""
+    """Return (insert, display, meta) candidates."""
     if text.startswith("/skill "):
         prefix = "/skill "
         typed = text[len(prefix):]
@@ -105,7 +105,7 @@ def completions_for(text: str) -> list[tuple[str, str, str]]:
 
 if _PROMPT_TOOLKIT:
     class _SlashCommandCompleter(Completer):
-        """补全 / 命令,右侧显示功能说明;/resume 额外补全编号+主题。"""
+        """Complete / commands with descriptions on the right; /resume additionally completes numbers + topics."""
         def get_completions(self, document, complete_event):
             text = document.text_before_cursor
             for insert, display, meta in completions_for(text):
@@ -121,12 +121,12 @@ import deliverables
 import tools
 
 
-# 配置优先级:shell 环境变量 > ~/.config/tiny-agent/.env > 代码默认值
+# config priority: shell env > ~/.config/tiny-agent/.env > code defaults
 _CONFIG: dict[str, str] = {}
 
 
 def _parse_env_file(path: str) -> dict[str, str]:
-    """解析 .env 文件为 key/value 字典(不展开变量,不处理转义)。"""
+    """Parse a .env file into a key/value dict (no variable expansion, no escape handling)."""
     result: dict[str, str] = {}
     if not os.path.isfile(path):
         return result
@@ -152,9 +152,9 @@ def _parse_env_file(path: str) -> dict[str, str]:
 
 
 def _load_all_envs() -> None:
-    """加载 ~/.config/tiny-agent/.env,不覆盖 shell 环境变量。
+    """Load ~/.config/tiny-agent/.env without overriding shell environment variables.
 
-    注意:不会读取用户运行目录(cwd)或仓库根目录的 .env,避免误读其它项目的配置。
+    Note: it never reads .env from the user's working directory (cwd) or repo root, avoiding other projects' config.
     """
     global _CONFIG
     home = os.path.expanduser("~")
@@ -162,12 +162,12 @@ def _load_all_envs() -> None:
 
 
 def _env(key: str, default: str | None = None) -> str | None:
-    """读取配置:shell 环境变量 > _CONFIG > default。"""
+    """Read config: shell env > _CONFIG > default."""
     return os.environ.get(key) or _CONFIG.get(key) or default
 
 
 def _explicit(key: str) -> bool:
-    """某个 key 是否在 shell 或任意 .env 中被显式设置(非空)。"""
+    """Whether a key is explicitly set (non-empty) in shell or any .env."""
     return bool(os.environ.get(key) or _CONFIG.get(key))
 
 
@@ -175,15 +175,15 @@ _load_all_envs()
 
 
 TINY_AGENT_HOME = os.path.expanduser(_env("TINY_AGENT_HOME", "") or "~/.tiny-agent")
-TINY_AGENT_DIR = TINY_AGENT_HOME  # 账本全局化:sessions/清理/resume 列表都在全局家,不再随 cwd 走
+TINY_AGENT_DIR = TINY_AGENT_HOME  # globalized ledger: sessions/cleanup/resume listing all live in the global home, no longer follow cwd
 SESSION_AUTOSAVE = (_env("TINY_AGENT_SESSION_AUTOSAVE", "1") or "1").lower() in ("1", "true", "yes")
-SESSION_KEEP_DAYS = int(_env("TINY_AGENT_SESSION_KEEP_DAYS", "90"))  # 有对话的 session 保留天数;0=不清理
-SESSION_KEEP_EMPTY_DAYS = int(_env("TINY_AGENT_SESSION_KEEP_EMPTY_DAYS", "7"))  # 无真实用户消息的空 session
-OUTPUT_KEEP_DAYS = int(_env("TINY_AGENT_OUTPUT_KEEP_DAYS", "7"))  # .tiny-agent/outputs 溢出文件保留天数;0=不清理
+SESSION_KEEP_DAYS = int(_env("TINY_AGENT_SESSION_KEEP_DAYS", "90"))  # retention days for sessions with real conversation; 0=no cleanup
+SESSION_KEEP_EMPTY_DAYS = int(_env("TINY_AGENT_SESSION_KEEP_EMPTY_DAYS", "7"))  # empty sessions without real user messages
+OUTPUT_KEEP_DAYS = int(_env("TINY_AGENT_OUTPUT_KEEP_DAYS", "7"))  # retention days for .tiny-agent/outputs overflow files; 0=no cleanup
 
 
 def _parse_content_parts(content) -> tuple[str, int, bool]:
-    """把字符串或 OpenAI parts 统一成 (文本, 图片数, 结构是否可识别)。"""
+    """Normalize a string or OpenAI parts into (text, image count, structure-recognizable)."""
     if isinstance(content, str):
         return content, 0, True
     if not isinstance(content, list):
@@ -210,7 +210,7 @@ def _parse_content_parts(content) -> tuple[str, int, bool]:
 
 
 def _content_display(content) -> str:
-    """用户内容的统一展示形态;纯图片显示为“图片 × N”。"""
+    """Unified display form of user content; pure images render as “images × N”."""
     text, images, _known = _parse_content_parts(content)
     text = text.strip()
     if text and images:
@@ -221,7 +221,7 @@ def _content_display(content) -> str:
 
 
 def _is_injected_text(text: str) -> bool:
-    """兼容旧日志：没有 injected 标记时按机械注入的固定前缀识别。"""
+    """Legacy-log compatibility: without the injected marker, recognize mechanical injections by their fixed prefixes."""
     return text.startswith((
         "We are resuming in a fresh session",
         COMPACT_PROMPT[:40],
@@ -230,11 +230,11 @@ def _is_injected_text(text: str) -> bool:
 
 
 class SessionLogger:
-    """把每条消息以 JSONL 逐行保存到 .tiny-agent/sessions/。
+    """Persist every message as JSONL lines into .tiny-agent/sessions/.
 
-    每行 = 一个事件:{type: "meta"/"message", ...}。
-    逐条 append,崩溃/Ctrl+Z/kill 都不丢数据;重放 = 顺序读取
-    type=="message" 行的 message 字段即可还原 messages 列表。
+    Each line = one event: {type: "meta"/"message", ...}.
+    Appended item by item — crash/Ctrl+Z/kill loses nothing; replaying means reading
+    the message field of type=="message" lines in order to restore the messages list.
     """
 
     def __init__(self, directory: str, enabled: bool = True) -> None:
@@ -243,7 +243,7 @@ class SessionLogger:
         self.enabled = enabled
 
     def start(self, system_prompt: str, root: str = "") -> None:
-        """新建 session 文件并写入 meta 行(含工作目录 root) + system 消息。"""
+        """Create a session file and write the meta line (including working directory root) + system message."""
         if not self.enabled:
             return
         os.makedirs(os.path.join(self.dir, "sessions"), exist_ok=True)
@@ -261,15 +261,15 @@ class SessionLogger:
         self._write({"type": "message", "message": {"role": "system", "content": system_prompt}})
 
     def _write(self, obj: dict) -> bool:
-        """返回是否真正落盘;失败不影响对话,但调用方应让用户可见。"""
+        """Return whether persistence actually happened; failure doesn't break the conversation, but callers should surface it to the user."""
         if not self.path:
-            return True  # 未启用/未开始不算失败
+            return True  # disabled/not started doesn't count as failure
         try:
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(obj, ensure_ascii=False) + "\n")
             return True
         except OSError:
-            return False  # 日志失败不应影响对话
+            return False  # log failure must not break the conversation
 
     def message(self, msg: dict, injected: bool = False) -> bool:
         ev = {"type": "message", "message": msg}
@@ -278,18 +278,18 @@ class SessionLogger:
         return self._write(ev)
 
     def usage(self, **fields) -> bool:
-        """记录一步 LLM 的 usage 摘要(type:"usage" 事件行,msg_index 关联其 assistant 消息)。
+        """Record one LLM step's usage summary (type:"usage" event line, msg_index linking its assistant message).
 
-        独立事件行而非塞进 message dict:message 会原样回传给 API,不污染。"""
+        A standalone event line rather than stuffed into the message dict: messages are sent back to the API verbatim and must not be polluted."""
         return self._write({"type": "usage", "ts": time.time(), **fields})
 
     def run_usage(self, **fields) -> bool:
-        """记录一轮(run)的 usage 汇总(type:"run_usage" 事件行)——footer 的数据源。"""
+        """Record one round's usage summary (type:"run_usage" event line) — the footer's data source."""
         return self._write({"type": "run_usage", "ts": time.time(), **fields})
 
     @staticmethod
     def _scan(path: str, max_len: int = 70) -> tuple[str, str]:
-        """返回 (主题, real/empty/unknown)。unknown 不当作空壳清理。"""
+        """Return (topic, real/empty/unknown). unknown is not treated as an empty shell for cleanup."""
         saw_valid = False
         damaged = False
         try:
@@ -321,7 +321,7 @@ class SessionLogger:
                         continue
                     display = _content_display(m.get("content"))
                     if display:
-                        topic = " ".join(display.split())  # 折叠空白/换行
+                        topic = " ".join(display.split())  # collapse whitespace/newlines
                         return topic[:max_len] + ("…" if len(topic) > max_len else ""), "real"
         except OSError:
             return "", "unknown"
@@ -331,17 +331,17 @@ class SessionLogger:
 
     @staticmethod
     def preview(path: str, max_len: int = 70) -> str:
-        """提取 session 主题:第一条真实用户消息(跳过机械注入)。"""
+        """Extract the session topic: the first real user message (skipping mechanical injections)."""
         topic, _state = SessionLogger._scan(path, max_len)
         return topic
 
     @staticmethod
     def cleanup(directory: str, keep_days: int, keep_empty_days: int,
                 preserve: str | None = None) -> tuple[int, int]:
-        """分级删除过期 session:真实对话按 keep_days,空壳按 keep_empty_days。
+        """Tiered deletion of expired sessions: real conversations by keep_days, empty shells by keep_empty_days.
 
-        unknown(损坏/不可读/结构无法判断)一律保留,不自动当空壳。
-        返回 (删除数, 释放字节数)。
+        unknown (corrupt/unreadable/structure undetermined) is always kept, never auto-treated as shell.
+        Returns (deleted count, bytes freed).
         """
         sess_dir = os.path.join(directory, "sessions")
         if keep_days <= 0 and keep_empty_days <= 0:
@@ -381,7 +381,7 @@ class SessionLogger:
 
     @staticmethod
     def list_sessions(directory: str) -> list[str]:
-        """按修改时间倒序列出 session 文件;空壳不进列表,unknown 保留可见。"""
+        """List session files by mtime descending; empty shells excluded, unknown kept visible."""
         sess_dir = os.path.join(directory, "sessions")
         if not os.path.isdir(sess_dir):
             return []
@@ -396,7 +396,7 @@ class SessionLogger:
 
     @staticmethod
     def load_detailed(path: str) -> tuple[dict, list[dict], set[int]]:
-        """读取 session JSONL,返回 (meta, messages, 机械注入消息下标)。坏行跳过。"""
+        """Read a session JSONL, return (meta, messages, mechanical-injection message indices). Corrupt lines skipped."""
         meta: dict = {}
         msgs: list[dict] = []
         injected: set[int] = set()
@@ -424,9 +424,9 @@ class SessionLogger:
 
     @staticmethod
     def load_usages(path: str) -> tuple[dict[int, dict], dict[int, dict]]:
-        """读取 usage 事件行,返回 (单步 {msg_index: usage}, 轮级 {msg_index: run_usage})。
+        """Read usage event lines, return (per-step {msg_index: usage}, per-round {msg_index: run_usage}).
 
-        msg_index = 事件行记录的关联消息下标;文件缺失/坏行/缺 msg_index 跳过。"""
+        msg_index = the associated message index recorded in the event line; missing file/corrupt lines/missing msg_index skipped."""
         steps: dict[int, dict] = {}
         runs: dict[int, dict] = {}
         try:
@@ -459,10 +459,10 @@ _AGENTS_STARTER = (
 
 
 def _load_agents_md(root: str = "") -> str:
-    """加载项目级 AGENTS.md(root 缺省=进程 cwd)。
+    """Load project-level AGENTS.md (root defaults to process cwd).
 
-    优先级: <root>/.tiny-agent/AGENTS.md > <root>/AGENTS.md > ~/.tiny-agent/AGENTS.md(全局兜底)
-    项目级都不存在时,在 <root>/.tiny-agent/AGENTS.md 创建 starter 模板,但不加载模板本身以节省 token。
+    Priority: <root>/.tiny-agent/AGENTS.md > <root>/AGENTS.md > ~/.tiny-agent/AGENTS.md (global fallback)
+    When none exists at project level, a starter template is created at <root>/.tiny-agent/AGENTS.md, but the template itself is not loaded, to save tokens.
     """
     base = root or os.getcwd()
     candidates = [os.path.join(base, ".tiny-agent", "AGENTS.md"), os.path.join(base, "AGENTS.md"),
@@ -477,9 +477,9 @@ def _load_agents_md(root: str = "") -> str:
             continue
         stripped = content.strip()
         if not stripped or stripped == _AGENTS_STARTER.strip():
-            continue  # 空文件/starter 模板不算约定,继续找后一级——模板不得遮蔽后加的项目约定
+            continue  # empty files/starter templates don't count as conventions; keep looking — a template must not shadow a project convention added later
         return f"\n\nProject-specific instructions from {path}:\n{stripped}"
-    # 没有任何 AGENTS.md 才创建 starter 模板(不进入 prompt;不覆盖用户留的空文件)
+    # create the starter template only when no AGENTS.md exists anywhere (never enters the prompt; never overwrites an empty file the user left)
     if not os.path.exists(candidates[0]):
         try:
             os.makedirs(os.path.dirname(candidates[0]), exist_ok=True)
@@ -494,10 +494,10 @@ _AVAILABLE_SKILLS: dict[str, tuple[str, str, str]] = {}
 
 
 def _scan_skills_dir(root: str) -> dict[str, tuple[str, str]]:
-    """扫描一个 skills 根目录，返回 {name: (path, description)}（description 截断 240 字符）。
+    """Scan one skills root directory, returning {name: (path, description)} (description truncated to 240 chars).
 
-    只认 Agent Skills 格式：<name>/SKILL.md 且带 name/description frontmatter。
-    无 frontmatter、缺字段、目录不存在均跳过。
+    Only the Agent Skills format is recognized: <name>/SKILL.md with name/description frontmatter.
+    Missing frontmatter, missing fields, or nonexistent directories are all skipped.
     """
     found: dict[str, str] = {}
     if not os.path.isdir(root):
@@ -519,7 +519,7 @@ def _scan_skills_dir(root: str) -> dict[str, tuple[str, str]]:
         description_match = re.search(r"^description:\s*(.*)$", frontmatter, re.MULTILINE)
         name = name_match.group(1).strip() if name_match else ""
         description = description_match.group(1).strip() if description_match else ""
-        if description in ("|", ">"):  # YAML 多行块标量
+        if description in ("|", ">"):  # YAML multi-line block scalar
             lines = frontmatter[description_match.end():].splitlines()
             description = " ".join(line.strip() for line in lines if line.startswith((" ", "\t")))
         if name and description:
@@ -528,7 +528,7 @@ def _scan_skills_dir(root: str) -> dict[str, tuple[str, str]]:
 
 
 def _skill_catalog() -> str:
-    """扫描内置 + 用户 skills；prompt 只保留 name/description，正文按需 load_skill。"""
+    """Scan built-in + user skills; the prompt keeps only name/description, bodies are loaded on demand via load_skill."""
     global _AVAILABLE_SKILLS
     roots = [
         ("built-in", os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")),
@@ -538,7 +538,7 @@ def _skill_catalog() -> str:
     for source, root in roots:
         for name, (path, description) in _scan_skills_dir(root).items():
             found[name] = (path, description, source)
-    _AVAILABLE_SKILLS = found  # 原子替换:补全器迭代可与 repl 并发
+    _AVAILABLE_SKILLS = found  # atomic replacement: completer iteration can race with the repl
     if not _AVAILABLE_SKILLS:
         return ""
     lines = ["\n\nAvailable skills (load only when relevant with load_skill):"]
@@ -548,7 +548,7 @@ def _skill_catalog() -> str:
 
 
 def _load_skill(name: str) -> str:
-    """读取目录中已发现的单个 skill，拒绝任意路径读取。"""
+    """Read a single skill already discovered in a directory; arbitrary path reads refused."""
     found = _AVAILABLE_SKILLS.get(name)
     if not found:
         return f"Error: unknown skill {name!r}. Use only a skill listed in the system prompt."
@@ -562,15 +562,15 @@ def _load_skill(name: str) -> str:
 
 
 def _system_prompt(root: str = "") -> str:
-    """根据当前 CTX_BUDGET 和视觉能力生成 system prompt,并追加 skill 目录和项目 AGENTS.md。"""
+    """Generate the system prompt from current CTX_BUDGET and vision capability, appending the skill catalog and project AGENTS.md."""
     return make_system_prompt(CTX_BUDGET, MULTIMODAL) + _skill_catalog() + _load_agents_md(root)
 
 
 def _detect_server_props(base_url: str, timeout: float = 3.0) -> tuple[int | None, str | None]:
-    """探测 llama-server 的 n_ctx 与 model 名称。
+    """Probe llama-server's n_ctx and model name.
 
-    先访问 /props 获取 n_ctx 与 model 路径,如失败再试 /v1/models。
-    对非 llama-server(如云端 API)/props 不存在会快速失败并返回 (None, None)。
+    Try /props first for n_ctx and model path; on failure try /v1/models.
+    For non-llama-server backends (e.g. cloud APIs) /props doesn't exist and fails fast, returning (None, None).
     """
     ctx: int | None = None
     model: str | None = None
@@ -615,14 +615,14 @@ MULTIMODAL = (_env("TINY_AGENT_MULTIMODAL", "0") or "0").strip().lower() in ("1"
 WEB_ENABLED = (_env("TINY_AGENT_WEB", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
 TAVILY_API_KEY = _env("TAVILY_API_KEY")
 SHOW_REASONING = (_env("TINY_AGENT_SHOW_REASONING", "1") or "1").lower() in ("1", "true", "yes")
-MAX_ITERS = int(_env("TINY_AGENT_MAX_ITERS", "200"))      # 单条用户消息迭代轮数硬上限,仅兜底(防 API 异常等)
-REPEAT_LIMIT = int(_env("TINY_AGENT_REPEAT_LIMIT", "3"))  # 同一 tool name+arguments 在本轮出现达此次数视为失控,交回控制权
-TOOL_BATCH_MAX_CHARS = int(_env("TINY_AGENT_TOOL_BATCH_MAX_CHARS", "24000"))  # 单批工具结果合计硬预算(字符);超限缩短尚未入史的大结果,全文落盘
+MAX_ITERS = int(_env("TINY_AGENT_MAX_ITERS", "200"))      # hard iteration cap per user message, backstop only (against API anomalies etc.)
+REPEAT_LIMIT = int(_env("TINY_AGENT_REPEAT_LIMIT", "3"))  # same tool name+arguments this many times in one round is deemed out of control; control returns
+TOOL_BATCH_MAX_CHARS = int(_env("TINY_AGENT_TOOL_BATCH_MAX_CHARS", "24000"))  # hard budget (chars) for one batch of tool results; oversize results not yet in history are shortened, full text spilled
 AUTO_COMPACT = (_env("TINY_AGENT_AUTO_COMPACT", "1") or "1").lower() in ("1", "true", "yes")
-AUTO_COMPACT_MAX_ITER = 5  # 自动 compact 触发后最多允许模型再响应 N 次
-RESUME_MAX_CHARS = 4000   # /new 时自动加载 NOTES.md 的最大字符数
-SHELL_TIMEOUT = 600       # !cmd 超时(秒),与 tools.BASH_TIMEOUT 对齐
-RESUME_PRINT_N = int(_env("TINY_AGENT_RESUME_PRINT", "20"))  # /resume 后回显最近 N 条对话;0=不回显
+AUTO_COMPACT_MAX_ITER = 5  # after auto-compact triggers, the model may respond at most N more times
+RESUME_MAX_CHARS = 4000   # max chars of NOTES.md auto-loaded on /new
+SHELL_TIMEOUT = 600       # !cmd timeout (seconds), aligned with tools.BASH_TIMEOUT
+RESUME_PRINT_N = int(_env("TINY_AGENT_RESUME_PRINT", "20"))  # echo the last N messages after /resume; 0=no echo
 
 
 def _parse_extra_body(raw: str) -> dict:
@@ -642,10 +642,10 @@ EXTRA_BODY = _parse_extra_body(_env("TINY_AGENT_EXTRA_BODY", "{}"))
 
 
 def _adaptive_pressure_ratio(ctx: int) -> float:
-    """根据上下文大小动态选择压力阈值。
+    """Choose the pressure threshold dynamically by context size.
 
-    大上下文保留约 8192 token buffer;小上下文至少保留 35% buffer;
-    阈值限制在 [0.5, 0.85],避免 50K 上下文过早告警,也避免小上下文突然爆掉。
+    Large contexts reserve an ~8192-token buffer; small contexts reserve at least 35%;
+    the threshold is clamped to [0.5, 0.85] — avoiding premature warnings at 50K and sudden blowups on small contexts.
     """
     if ctx <= 0:
         return 0.8
@@ -681,7 +681,7 @@ COMPACT_RETRY_PROMPT = (
 
 
 def _snapshot_finish_problem(content: str, finish_reason: str | None) -> str | None:
-    """校验快照可发布性;finish_reason 缺失但流干净结束时靠完成标记兼容。"""
+    """Validate snapshot publishability; when finish_reason is missing but the stream ended cleanly, the completion marker is accepted."""
     if finish_reason == "length":
         return "output truncated (finish_reason=length)"
     if not content.strip():
@@ -692,7 +692,7 @@ def _snapshot_finish_problem(content: str, finish_reason: str | None) -> str | N
 
 
 def _trim_notes_for_resume(notes: str, max_chars: int) -> str:
-    """长笔记压进恢复预算时保留头部交接和尾部下一步,中间明确省略。"""
+    """When squeezing long notes into the resume budget, keep the head handoff and the tail next-steps, explicitly eliding the middle."""
     if len(notes) <= max_chars:
         return notes
     marker = "\n…[NOTES.md middle omitted]…\n"
@@ -707,13 +707,13 @@ CONTEXT_PRESSURE_MSG = (
     "If the current step is quick, finish it first, then run /compact to summarize the state into NOTES.md and start a fresh session.</context-pressure>"
 )
 
-# 状态栏动态数据
+# status bar dynamic data
 _STATUS: dict = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "messages": 0,
                  "total_rounds": 0, "total_calls": 0, "total_prompt": 0, "total_completion": 0, "total_cached": 0}
 
 
 def _adopt_run_usage(status: dict, usage: dict) -> None:
-    """轮级 usage 累加进指定 status 字典(Session.status 与模块级 _STATUS 共用)。"""
+    """Accumulate round-level usage into the given status dict (shared by Session.status and the module-level _STATUS)."""
     status["total_rounds"] = status.get("total_rounds", 0) + 1
     status["total_calls"] = status.get("total_calls", 0) + int(usage.get("steps") or 0)
     status["total_prompt"] = status.get("total_prompt", 0) + int(usage.get("prompt") or 0)
@@ -722,7 +722,7 @@ def _adopt_run_usage(status: dict, usage: dict) -> None:
 
 
 def _bottom_toolbar() -> str:
-    """prompt_toolkit 底部状态栏:model / ctx / usage / 消息数。"""
+    """prompt_toolkit bottom toolbar: model / ctx / usage / message count."""
     pt = _STATUS.get("prompt_tokens", 0)
     ct = _STATUS.get("completion_tokens", 0)
     cached = _STATUS.get("cached_tokens", 0)
@@ -739,19 +739,19 @@ _ANSI_STYLES = {
 
 
 class IO:
-    """输入/输出抽象。默认实现 = 行模式终端(print/stdout)。
+    """Input/output abstraction. Default implementation = line-mode terminal (print/stdout).
 
-    - write/delta: 同步输出方法(repl_loop 与 UI 同 loop,直接调用,无线程桥)
-    - read_input/read_paste: async,阻塞等用户输入
-    - current_turn: repl_loop 里当前可中断任务(turn 或 !cmd)的 asyncio.Task;
-      interrupt() 取消它,Ctrl+C 中断 turn 即由此实现
-    - take_steers: 取走运行中排队的用户插话(行模式恒空;web 模式由 WebIO 实现)
+    - write/delta: synchronous output methods (repl_loop and UI share one loop, called directly, no thread bridge)
+    - read_input/read_paste: async, blocking on user input
+    - current_turn: the asyncio.Task of the currently interruptible task in repl_loop (turn or !cmd);
+      interrupt() cancels it — Ctrl+C interrupting a turn is implemented this way
+    - take_steers: drain user steering messages queued during a run (always empty in line mode; implemented by WebIO in web mode)
     """
 
 
     def __init__(self) -> None:
         self.current_turn: asyncio.Task | None = None
-        self._steers: list = []  # 运行中排队插话;行模式恒空(无 add_steer 调用方),web 由 WebIO 重写为归属会话
+        self._steers: list = []  # steering queued during runs; always empty in line mode (no add_steer caller); web rewrites it as session-owned via WebIO
 
     def write(self, text: str = "", style: str = "") -> None:
         code = _ANSI_STYLES.get(style)
@@ -765,7 +765,7 @@ class IO:
         sys.stdout.flush()
 
     def delta_end(self) -> None:
-        """一条流式消息结束(行模式无操作,留给未来的前端)。"""
+        """A streaming message ended (no-op in line mode, reserved for future frontends)."""
 
     async def read_input(self) -> str:
         raise NotImplementedError
@@ -784,37 +784,37 @@ class IO:
         self._steers.append(text)
 
     def set_running(self, flag: bool) -> None:
-        """turn 开始/结束(行模式无操作,留给未来的前端)。"""
+        """Turn start/end (no-op in line mode, reserved for future frontends)."""
 
     def interrupt(self) -> None:
-        """取消当前可中断任务(Ctrl+C;行模式由 loop 驱动层做同样的事)。"""
+        """Cancel the current interruptible task (Ctrl+C; in line mode the loop driver layer does the same)."""
         t = self.current_turn
         if t is not None and not t.done():
             t.cancel()
 
     def shutdown(self) -> None:
-        """退出时收尾(行模式无常驻资源;留给未来的前端)。"""
+        """Teardown on exit (no persistent resources in line mode; reserved for future frontends)."""
 
 
 class TerminalIO(IO):
-    """行模式 IO:空闲时 prompt_toolkit prompt(带 bottom_toolbar),裸 input 兜底。
+    """Line-mode IO: prompt_toolkit prompt when idle (with bottom_toolbar), bare input as fallback.
 
-    C 路线:turn 运行期间**没有**常驻 prompt——流式输出直接裸写 stdout,
-    不经 patch_stdout、无缓冲、无 UI 重绘,实时半行、零闪烁,原生
-    scrollback/选中拷贝/ANSI 颜色全保。代价:turn 中不收输入,"插话" =
-    Ctrl+C 中断当前轮(run_turn 给未完成 tool_call 补 interrupted 伪结果,
-    _run_shell 杀整个 bash 进程组,已产出输出保留),再以普通消息继续;
-    运行中排队插话只在 web 模式(WebIO.take_steers)提供。
+    Route C: **no** resident prompt while a turn runs — streaming output writes straight to stdout,
+    no patch_stdout, no buffering, no UI redraws: realtime half-lines, zero flicker, native
+    scrollback/select-copy/ANSI colors all preserved. The cost: no input during a turn — "steering" =
+    Ctrl+C interrupting the current round (run_turn backfills interrupted pseudo-results for unfinished tool_calls,
+    _run_shell kills the whole bash process group, output already produced is retained), then continue as a normal message;
+    queued steering during runs is only available in web mode (WebIO.take_steers).
     """
 
     def __init__(self, prompt_fn=None, prompt_afn=None) -> None:
         super().__init__()
-        self._prompt = prompt_fn        # 裸 input() 回退
+        self._prompt = prompt_fn        # bare input() fallback
         self._prompt_async = prompt_afn  # prompt_toolkit
-        # 空闲 prompt 由 prompt_toolkit 管 raw 模式;但 prompt_async 结束后终端
-        # **停留在 raw**(ISIG=off)——turn 期间 Ctrl+C 只是没人读的死字节,
-        # 永远变不成 SIGINT。set_running(True) 时把终端还给 cooked,信号链路
-        # 才通(Ctrl+C → SIGINT → drive() 取消当前轮)。
+        # the idle prompt is raw-mode-managed by prompt_toolkit; but after prompt_async ends the terminal
+        # **stays in raw** (ISIG=off) — during a turn Ctrl+C is just dead bytes nobody reads,
+        # never becoming SIGINT. set_running(True) returns the terminal to cooked mode so the signal
+        # chain works (Ctrl+C → SIGINT → drive() cancels the current round).
         self._cooked = None
         if termios is not None and sys.stdin.isatty():
             try:
@@ -830,33 +830,33 @@ class TerminalIO(IO):
                 pass
 
     async def read_input(self) -> str:
-        """只在空闲时调用:阻塞等一条输入。Ctrl+C / Ctrl+D = 退出。"""
+        """Called only when idle: blocks for one input line. Ctrl+C / Ctrl+D = exit."""
         if self._prompt_async is not None:
             try:
                 return await self._prompt_async("you> ")
             except KeyboardInterrupt:
-                raise EOFError  # 提示符处 Ctrl+C = 退出(沿用原语义)
+                raise EOFError  # Ctrl+C at prompt = exit (preserving original semantics)
         try:
-            return self._prompt("you> ")  # 阻塞 loop;空闲时 loop 上没有别的事
+            return self._prompt("you> ")  # blocks the loop; nothing else on the loop while idle
         except KeyboardInterrupt:
             raise EOFError
 
     def shutdown(self) -> None:
-        """退出收尾(行模式已无常驻资源,留待未来前端)。"""
+        """Exit teardown (line mode has no persistent resources; reserved for future frontends)."""
 
 
 
 def _fixed_history_view(messages: list, io: IO) -> list:
-    """返回修正了坏 arguments 的发送视图;无问题时原样返回(零拷贝)。
+    """Return the send-view with broken arguments repaired; returns input unchanged when fine (zero-copy).
 
-    llama-server 会解析请求里每条 assistant tool_call 的 arguments 喂给 chat
-    template;模型生成被截断(巨型 write_file args 撞上输出上限)后,半截 JSON
-    留在历史里,会让之后**每一个**请求都以同样的 500/同一 column 死掉——
-    与本次请求带不带 tools 无关。只在发送视图修正:原始日志和内存历史对象
-    保持原样,审计能看到真实发生的截断。
+    llama-server parses every assistant tool_call's arguments in the request to feed the chat
+    template; when generation is truncated (giant write_file args hitting the output cap), half JSON
+    stays in history and makes **every** subsequent request die the same 500 at the same column —
+    regardless of whether the current request carries tools. Repair only in the send-view: the original log
+    and in-memory history objects stay as-is, so audit can see the truncation that really happened.
     """
     def _replacement(args):
-        """arguments 合法返回 None;否则返回修正后的字符串。"""
+        """Return None if arguments are valid; otherwise the repaired string."""
         if isinstance(args, str):
             try:
                 json.loads(args)
@@ -865,10 +865,10 @@ def _fixed_history_view(messages: list, io: IO) -> list:
                 return "{}"
         if args is None:
             return "{}"
-        return json.dumps(args, ensure_ascii=False)  # 服务端偶尔直接回已解析对象
+        return json.dumps(args, ensure_ascii=False)  # the server occasionally returns an already-parsed object
 
-    # image_ref → image_url data URL:日志/内存持稳定引用,发送时才读盘展开;
-    # 附件丢失降级为可见文本标记,不让整个请求崩掉
+    # image_ref → image_url data URL: logs/memory hold stable references, expanded from disk only at send time;
+    # missing attachments degrade to a visible text marker instead of crashing the whole request
     def _expand_images(m):
         c = m.get("content")
         if not isinstance(c, list) or not any(isinstance(p, dict) and p.get("type") == "image_ref" for p in c):
@@ -887,7 +887,7 @@ def _fixed_history_view(messages: list, io: IO) -> list:
                 parts.append({"type": "image_url", "image_url": {"url": url}})
             except (OSError, ValueError) as e:
                 parts.append({"type": "text",
-                              "text": f"[附件缺失: {stored} ({e});图片内容不可用,先向用户核实]"})
+                              "text": f"[attachment missing: {stored} ({e}); image content unavailable — confirm with the user first]"})
         return {**m, "content": parts}, changed
 
     expanded = False
@@ -948,12 +948,12 @@ def _normalize_reasoning_details(details: list) -> list:
 
 async def stream_step(client: AsyncOpenAI, messages: list, io: IO, with_tools: bool = True, model: str | None = None,
                       emit=None) -> tuple[dict, dict | None, str | None]:
-    """跑一步流式 LLM,返回 (assistant 消息 dict, usage dict, finish_reason;API 错误时 usage=None)。
+    """Run one streaming LLM step, return (assistant message dict, usage dict, finish_reason; usage=None on API error).
 
-    usage dict: {prompt, completion, cached, reasoning},缺失字段为 0。
-    with_tools=False 不传 tools(compact 快照用):模型只能回纯文本,
-    服务端不会再尝试解析 tool-call JSON——巨型 write_file args 截断即 500。
-    取消由 task.cancel() 在 await 点注入 CancelledError,已流出的半截消息不落库。
+    usage dict: {prompt, completion, cached, reasoning}, missing fields are 0.
+    with_tools=False sends no tools (for compact snapshots): the model can only reply plain text,
+    and the server won't try to parse tool-call JSON — giant write_file args truncation means 500.
+    Cancellation is injected as CancelledError at await points via task.cancel(); partial streamed messages are not persisted.
     """
     try:
         stream = await client.chat.completions.create(
@@ -993,9 +993,9 @@ async def stream_step(client: AsyncOpenAI, messages: list, io: IO, with_tools: b
                 delta = choice.delta
                 if delta is None:
                     continue
-                # 推理内容:不同后端字段名不同。官方国产 API 用 reasoning_content,
-                # OpenRouter 使用 reasoning 或 reasoning_details。
-                # openai 官方 SDK 未知字段会被丢弃,所以同时从原始 chunk 对象兜底提取。
+                # reasoning content: field names differ across backends. Official Chinese APIs use reasoning_content,
+                # OpenRouter uses reasoning or reasoning_details.
+                # the official openai SDK drops unknown fields, so extract from the raw chunk object as fallback.
                 extra = getattr(delta, "model_extra", None) or {}
                 rc = None
                 reasoning_field = None
@@ -1004,7 +1004,7 @@ async def stream_step(client: AsyncOpenAI, messages: list, io: IO, with_tools: b
                     if rc:
                         reasoning_field = field
                         break
-                # 最后兜底:OpenRouter 的 reasoning_details[](个别 provider 只给结构化块)
+                # last fallback: OpenRouter's reasoning_details[] (some providers only give structured blocks)
                 rd = extra.get("reasoning_details") or getattr(delta, "reasoning_details", None) or []
                 if isinstance(rd, list):
                     rd = _normalize_reasoning_details(rd)
@@ -1026,7 +1026,7 @@ async def stream_step(client: AsyncOpenAI, messages: list, io: IO, with_tools: b
                         io.delta(rc, "reasoning")
                 if delta.content:
                     if reasoning and SHOW_REASONING and not printed_content_after_reasoning:
-                        io.delta("\n")  # 思考与正文之间换行分隔(仅一次)
+                        io.delta("\n")  # newline separating reasoning from body text (only once)
                         printed_content_after_reasoning = True
                     content += delta.content
                     if emit:
@@ -1091,10 +1091,10 @@ _DepthFallback = _DepthFallbackNS()
 
 
 class Session:
-    """一个项目会话的全部持久状态:root / 模型配置 / 消息历史 / 日志 / 状态统计。
+    """All persistent state of one project session: root / model config / message history / log / status statistics.
 
-    CLI 单会话时只有一个实例;宿主(测试、Web UI)可并行持有多个,
-    各自 root 独立,工具调用的相对路径、overflow 目录都归属各自项目。
+    CLI single-session use has exactly one instance; hosts (tests, Web UI) may hold several in parallel,
+    each with an independent root — tool-call relative paths and overflow directories belong to their own project.
     """
 
     def __init__(self, root: str | None = None, model: str | None = None,
@@ -1106,24 +1106,24 @@ class Session:
         self.logger = logger
         self.status: dict = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "messages": 0,
                              "total_rounds": 0, "total_calls": 0, "total_prompt": 0, "total_completion": 0, "total_cached": 0}
-        self.last_run: dict | None = None  # 最后一轮 run_usage 快照(UI 现场读数用)
-        self._steers: list = []  # 运行中排队插话;归属会话(防跨会话诈尸),边界注入,收尾兜底落账
+        self.last_run: dict | None = None  # snapshot of the last round's run_usage (for UI live readings)
+        self._steers: list = []  # steering queued during runs; owned by the session (anti cross-session resurrection), injected at boundaries, backstopped into the ledger at teardown
         self.subagent_depth = 0
-        self.subscribers: list = []  # 事件订阅者(宿主/Web UI);core 只发结构化事件
-        self.run: "Run | None" = None  # 当前活跃 Run
+        self.subscribers: list = []  # event subscribers (host/Web UI); the core only emits structured events
+        self.run: "Run | None" = None  # currently active Run
 
     def adopt_run_usage(self, usage: dict) -> None:
-        """轮级 usage 落账:last_run 供 UI 现场读数,total_* 为会话累计。
+        """Persist round-level usage: last_run feeds UI live readings, total_* are session totals.
 
-        load/resume 场景由 restore_usage_from_file 从文件重算,不走这里逐轮累加。"""
+        load/resume scenarios are recomputed from file by restore_usage_from_file, not accumulated round by round here."""
         self.last_run = dict(usage)
         _adopt_run_usage(self.status, usage)
 
     def restore_usage_from_file(self, path: str) -> None:
-        """load 后从 session 文件恢复 usage 现场:轮级累计(total_*)+ 末步快照(prompt/cached_tokens)。
+        """Restore usage state from the session file after load: round-level totals (total_*) + last-step snapshot (prompt/cached_tokens).
 
-        末步快照是圆环水位与 Last LLM Call 的数据源,重启/换会话后必须从文件还原,
-        否则显示 0;先归零再累加,可重复调用;文件缺失/坏行静默跳过(统计不阻塞恢复)。"""
+        The last-step snapshot is the data source for the ring water level and Last LLM Call; it must be restored from file after restart/session switch,
+        otherwise it shows 0; zeroed before accumulating, safe to call repeatedly; missing file/corrupt lines silently skipped (statistics never block restoration)."""
         try:
             steps, runs = SessionLogger.load_usages(path)
         except (OSError, ValueError):
@@ -1151,9 +1151,9 @@ class Session:
 
 
 class Run:
-    """一轮运行(run_turn)的瞬时状态:取消、重复计数、压力标记。
+    """Transient state of one run (run_turn): cancellation, repeat counts, pressure flags.
 
-    挂到 session 上供中断/查询;同一 root 同一时刻只允许一个活跃 Run。
+    Attached to the session for interruption/query; at most one active Run per root at a time.
     """
 
     def __init__(self, session: Session):
@@ -1164,8 +1164,8 @@ class Run:
         self.run_id = uuid.uuid4().hex[:12]
         self.seq = 0
         self._ended = False
-        # 轮级 usage 汇总:footer 语义 = 本轮全部 LLM 步的累计(
-        # 每步重发上下文,in 为累计计费口径);ctx 取最后一步=当前上下文水位
+        # round-level usage summary: footer semantics = the accumulation of all LLM steps this round (
+        # each step resends the context, so "in" is the cumulative billing measure); ctx takes the last step = current context water level
         self.t0 = time.time()
         self.steps = 0
         self.sum_prompt = self.sum_completion = self.sum_cached = self.sum_reasoning = 0
@@ -1185,10 +1185,10 @@ class Run:
         }
 
     def emit(self, type: str, **data) -> dict:
-        """发结构化事件:run_id/seq 信封 + 类型化负载。
+        """Emit a structured event: run_id/seq envelope + typed payload.
 
-        订阅者是宿主代码;其一崩溃不影响运行,但错误必须可见——
-        吞掉异常会让 Web UI 静默丢事件,比崩溃更难排查。
+        Subscribers are host code; one crashing must not break the run, but errors must stay visible —
+        swallowing exceptions makes the Web UI silently lose events, which is harder to debug than a crash.
         """
         self.seq += 1
         evt = {
@@ -1203,9 +1203,9 @@ class Run:
         return evt
 
     def finish(self, status: str, **data) -> None:
-        """唯一终态:一轮运行只发一个 run_end,重复调用是 no-op。
+        """Single terminal state: one run emits exactly one run_end; repeat calls are no-ops.
 
-        run_end 附带轮级 usage 汇总并落盘——前端 footer 直接显示本轮合计。"""
+        run_end carries the round-level usage summary and persists it — the frontend footer directly shows the round total."""
         if self._ended:
             return
         self._ended = True
@@ -1216,11 +1216,11 @@ class Run:
         self.session.adopt_run_usage(self.usage_snapshot())
 
 
-_ACTIVE_RUNS: dict[str, int] = {}  # root → 活跃 run 数(单事件循环,无需锁)
+_ACTIVE_RUNS: dict[str, int] = {}  # root → active run count (single event loop, no lock needed)
 
 _PARALLEL_READ_TOOLS = frozenset({"read_file", "view_image", "web_search", "web_fetch"})
 
-# bash 写操作黑名单：命中即退回串行。宁多判写，不误判读。
+# bash write-operation blocklist: a hit forces serial execution. Better to over-judge writes than misjudge reads.
 _BASH_MUTATING_RE = re.compile(
     r"\b(rm|mv|cp|mkdir|rmdir|touch|ln|chmod|chown|truncate|dd|tee|shred|patch)\b"
     r"|\bsed\b[^;|]*\s-i\b"
@@ -1230,8 +1230,8 @@ _BASH_MUTATING_RE = re.compile(
 
 
 def _bash_may_write(command: str) -> bool:
-    """保守判断 bash 命令是否可能有写副作用；不确定返回 True。"""
-    # 先剥掉常见的"无害"重定向，剩下的 > / >> 一律视为写
+    """Conservatively judge whether a bash command may have write side effects; when unsure return True."""
+    # strip common "harmless" redirections first; any remaining > / >> counts as writing
     cleaned = re.sub(r"\d*>&\d|\d?>>?\s*/dev/null|&>\s*/dev/null", "", command)
     if re.search(r">>?", cleaned):
         return True
@@ -1239,7 +1239,7 @@ def _bash_may_write(command: str) -> bool:
 
 
 def _tool_call_parallel_safe(name: str, args: dict) -> bool:
-    """工具调用是否可与其他只读调用并行执行。"""
+    """Whether a tool call may run in parallel with other read-only calls."""
     if name in _PARALLEL_READ_TOOLS:
         return True
     if name == "bash":
@@ -1258,11 +1258,11 @@ _JSON_TYPE_MAP = {
 
 
 def _validate_tool_args(name: str, args) -> str | None:
-    """摘要/计数/调度之前校验工具参数;返回错误文本或 None。
+    """Validate tool arguments before summarizing/counting/dispatching; returns error text or None.
 
-    合法 JSON 不等于合法参数:[] 会在摘要阶段抛 AttributeError,{}
-    会在 bash/load_skill 的 args[...] 处抛 KeyError——两者都没有 tool 回执,
-    协议就此破掉。未知工具不在此拦截,交给 run_tool 报 unknown tool。
+    Valid JSON doesn't mean valid arguments: [] throws AttributeError at summarization, {}
+    throws KeyError at bash/load_skill's args[...] — and neither produces a tool receipt,
+    breaking the protocol. Unknown tools are not intercepted here; run_tool reports unknown tool.
     """
     if not isinstance(args, dict):
         return f"Error: tool arguments must be a JSON object, got {type(args).__name__}."
@@ -1280,19 +1280,19 @@ def _validate_tool_args(name: str, args) -> str | None:
         py = _JSON_TYPE_MAP.get(jtype) if isinstance(jtype, str) else None
         if py is not None and not isinstance(value, py):
             return f"Error: argument {key!r} must be {jtype}, got {type(value).__name__}."
-        # bool 是 int 子类:声明 integer/number 却收到 True/False 也是类型错
+        # bool is an int subclass: declaring integer/number but receiving True/False is also a type error
         if jtype in ("integer", "number") and isinstance(value, bool):
             return f"Error: argument {key!r} must be {jtype}, got bool."
     return None
 
 
 def _repair_missing_receipts(messages: list) -> int:
-    """补齐缺失的 tool 回执(就地插入),返回补了几条。
+    """Backfill missing tool receipts (inserted in place), returning how many were added.
 
-    进程在回执前退出(kill/断电/崩溃)时,日志里 assistant 带着 tool_calls
-    却没有对应 tool 消息。恢复时标记「结果未知,先核实」——不自动重放
-    写操作,也不让模型假设成功。只修内存视图:原始日志保持原样,
-    每次加载确定性重建。
+    When the process dies before receipts (kill/power loss/crash), the log has an assistant with tool_calls
+    but no corresponding tool messages. On restoration they're marked "result unknown, verify first" — no automatic replay
+    of write operations, and the model may not assume success. Only the in-memory view is repaired: the original log stays as-is,
+    deterministically rebuilt on every load.
     """
     answered = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
     repaired = 0
@@ -1313,8 +1313,8 @@ def _repair_missing_receipts(messages: list) -> int:
                 "tool_call_id": tc_id,
                 "content": (
                     "Error: result unknown — the process exited before this tool call was "
-                    "acknowledged. 结果未知:先核实副作用(文件/命令是否已生效),"
-                    "不要假设成功,也不要盲目重放写操作。"
+                    "acknowledged. Verify side effects first (whether the file/command took effect); "
+                    "do not assume success, and do not blindly replay write operations."
                 ),
             })
         repaired += len(missing)
@@ -1323,8 +1323,8 @@ def _repair_missing_receipts(messages: list) -> int:
 
 
 def _tool_summary(name: str, args: dict) -> str:
-    """工具调用的一行可读摘要——挑有辨识度的主参数,不 dump 整个 args
-    (write_file 的 content 动辄几 KB,JSON 截断后连 path 都看不见)。"""
+    """One-line readable summary of a tool call — pick the most identifying primary argument, don't dump the whole args
+    (write_file content is often several KB; after JSON truncation even the path is invisible)."""
     if not isinstance(args, dict):
         return "<invalid arguments>"
     primary: str | None = None
@@ -1352,17 +1352,17 @@ def _tool_summary(name: str, args: dict) -> str:
     if primary is None:
         full = json.dumps(args, ensure_ascii=False, sort_keys=True)
         primary = full
-    primary = " ".join(primary.split())  # 命令里的换行/多空格压平
+    primary = " ".join(primary.split())  # collapse newlines/multi-spaces in commands
     return primary if len(primary) <= 120 else primary[:120] + "…"
 
 
 async def _dispatch_tool(client: AsyncOpenAI, name: str, args: dict, io: IO | None = None,
                           session: "Session | None" = None) -> str | list:
-    """执行单个工具调用;agent 层专属工具在此拦截。
+    """Execute a single tool call; agent-layer-specific tools are intercepted here.
 
-    阻塞型工具(文件/网络/图片/PDF)丢进默认 executor 不占 loop;
-    bash 走真 async subprocess,取消即 kill。
-    session 提供项目根:相对路径在其中解析;无 session 时退回进程 cwd。
+    Blocking tools (files/network/images) go to the default executor off the loop;
+    bash uses a real async subprocess, killed on cancellation.
+    session provides the project root: relative paths resolve in it; without session, falls back to process cwd.
     """
     root = session.root if session else None
     if name == "load_skill":
@@ -1375,9 +1375,9 @@ async def _dispatch_tool(client: AsyncOpenAI, name: str, args: dict, io: IO | No
 
 
 def _estimate_tokens(messages: list) -> int:
-    """粗略估算请求的 token 量(无 usage 时的兜底):中文偏重按 ~3 字符/token。
+    """Roughly estimate request tokens (fallback when no usage): Chinese-heavy text at ~3 chars/token.
 
-    只用于压力判断和状态显示,不做精确计费;图片按固定粗估。
+    Only for pressure judgment and status display, not precise billing; images use a fixed rough estimate.
     """
     total = 0
     for m in messages:
@@ -1392,7 +1392,7 @@ def _estimate_tokens(messages: list) -> int:
                 if p.get("type") == "text":
                     total += len(p.get("text", "")) // 3 + 1
                 elif p.get("type") in ("image_url", "image_ref"):
-                    total += 1100  # 视觉 token 粗估
+                    total += 1100  # rough visual token estimate
         for tc in m.get("tool_calls") or []:
             fn = tc.get("function") or {}
             total += (len(fn.get("name") or "") + len(fn.get("arguments") or "")) // 3 + 6
@@ -1408,10 +1408,10 @@ def _result_size(r) -> int:
 
 
 def _enforce_batch_budget(results: list, io: IO) -> list:
-    """整批工具结果的硬预算:超限时迭代缩短尚未入史的最长结果。
+    """Hard budget for a whole batch of tool results: on overflow, iteratively shorten the longest results not yet in history.
 
-    缩短通过 cap_output 全文落盘,原文可取回;已有历史前缀不动。
-    多模态结果(图片 data URL)不参与缩短。
+    Shortening spills full text via cap_output so originals are retrievable; existing history prefixes untouched.
+    Multimodal results (image data URLs) don't participate in shortening.
     """
     total = sum(_result_size(r) for r in results)
     if total <= TOOL_BATCH_MAX_CHARS or len(results) == 0:
@@ -1433,20 +1433,20 @@ def _enforce_batch_budget(results: list, io: IO) -> list:
 
 async def _run_tool_calls(client: AsyncOpenAI, tcs: list, tool_repeat_counts: Counter, append_result, io: IO | None = None,
                           session: "Session | None" = None) -> str:
-    """执行一轮 tool calls。
+    """Execute one round of tool calls.
 
-    全部可并行(天然只读工具,或 bash read_only=true 且过黑名单)时用
-    asyncio.gather 并行,结果仍按原始 tool_calls 顺序 append;
-    任一含写操作或 JSON 解析失败则整批退回串行。
+    When all are parallelizable (naturally read-only tools, or bash read_only=true passing the blocklist), use
+    asyncio.gather; results are still appended in original tool_calls order;
+    any write operation or JSON parse failure makes the whole batch serial.
 
-    取消(CancelledError/Ctrl+C)时给每个未完成的 tool_call_id 补
-    "interrupted" 结果——否则 assistant 消息带着 tool_calls 却没有
-    对应 tool 消息,协议非法。返回 "ok" | "runaway" | "interrupted"。
+    On cancellation (CancelledError/Ctrl+C), every unfinished tool_call_id gets an
+    "interrupted" result — otherwise the assistant message carries tool_calls without
+    corresponding tool messages, breaking the protocol. Returns "ok" | "runaway" | "interrupted".
     """
     io = io or IO()
     runaway = False
     interrupted = False
-    parsed: list[tuple[str, str, dict | None, str | None]] = []  # id, name, args, 预先确定的错误
+    parsed: list[tuple[str, str, dict | None, str | None]] = []  # id, name, args, predetermined error
     results: list = []
     try:
         for tc in tcs:
@@ -1467,7 +1467,7 @@ async def _run_tool_calls(client: AsyncOpenAI, tcs: list, tool_repeat_counts: Co
             key = name + "\x00" + full
             tool_repeat_counts[key] += 1
             if REPEAT_LIMIT > 0 and tool_repeat_counts[key] >= REPEAT_LIMIT:
-                # 重复在执行前拦截:写操作不能先副作用再喊停
+                # repeats are intercepted before execution: write operations must not side-effect first and stop later
                 runaway = True
                 parsed.append((tc["id"], name, None,
                                f"Error: blocked — identical {name} call repeated "
@@ -1483,7 +1483,7 @@ async def _run_tool_calls(client: AsyncOpenAI, tcs: list, tool_repeat_counts: Co
             except (asyncio.CancelledError, KeyboardInterrupt):
                 for t in tasks:
                     t.cancel()
-                # 等子任务收尾(子进程 kill+reap),已完成的保留真实结果
+                # wait for subtask teardown (subprocess kill+reap); completed ones keep real results
                 await asyncio.gather(*tasks, return_exceptions=True)
                 results = [
                     t.result() if t.done() and not t.cancelled() and t.exception() is None
@@ -1496,7 +1496,7 @@ async def _run_tool_calls(client: AsyncOpenAI, tcs: list, tool_repeat_counts: Co
                 results.append(err if err is not None else await _run_one(client, n, a, io, session, tc_id))
     except (asyncio.CancelledError, KeyboardInterrupt):
         interrupted = True
-    # 补齐:中断在解析中(parsed 未覆盖全部 tcs)或执行中(results 不足)
+    # backfill: interruption mid-parse (parsed didn't cover all tcs) or mid-execution (insufficient results)
     for tc in tcs[len(parsed):]:
         parsed.append((tc["id"], tc["function"]["name"], None, None))
     while len(results) < len(parsed):
@@ -1512,13 +1512,13 @@ _DELIVERING_TOOLS = {"write_file": "path", "edit_file": "path"}
 
 async def _run_one(client: AsyncOpenAI, name: str, args: dict, io: IO,
                    session: "Session | None" = None, tool_call_id: str | None = None) -> str | list:
-    """单个工具调用的崩溃隔离:任何非取消异常都转为 Error 回执。
+    """Crash isolation for a single tool call: any non-cancellation exception becomes an Error receipt.
 
-    合法 JSON/合法参数不等于不会崩(依赖缺失、OSError、库内部断言);
-    单个调用崩了不能带走整批回执——否则已成功的写操作没有凭证,
-    恢复时无法区分「写了」和「没写」。
+    Valid JSON/valid arguments don't mean no crash (missing dependency, OSError, library-internal assert);
+    one call crashing must not take down the whole batch's receipts — otherwise successful writes have no proof,
+    and restoration can't tell "written" from "not written".
 
-    有活跃 Run 时发 tool_start/tool_end 事件;写类工具成功追加 file_delivered。
+    With an active Run, tool_start/tool_end events are emitted; successful write-type tools append file_delivered.
     """
     run = session.run if session else None
 
@@ -1545,7 +1545,7 @@ async def _run_one(client: AsyncOpenAI, name: str, args: dict, io: IO,
         if path:
             _register_deliverable(root, path, name, run, io)
     if not is_error and name == "bash" and root_early and bash_before is not None:
-        # 脚本生成的产物没有 write 回执:前后快照 diff 圈定本命令窗口内的新建/修改文件
+        # artifacts generated by scripts have no write receipt: before/after snapshot diff brackets files created/modified within this command's window
         for entry in deliverables.register_scan(root_early, bash_before, run.run_id if run else None):
             if run:
                 run.emit("file_delivered", path=entry["original_path"], tool="bash",
@@ -1554,7 +1554,7 @@ async def _run_one(client: AsyncOpenAI, name: str, args: dict, io: IO,
 
 
 def _register_deliverable(root: str, path: str, tool: str, run: "Run | None", io: IO) -> None:
-    """登记写工具的产物并发 file_delivered;登记失败可见但不影响工具结果。"""
+    """Register the write tool's artifact and emit file_delivered; registration failure is visible but doesn't affect the tool result."""
     try:
         entry = deliverables.register(root, tools._resolve(path, root), source=tool,
                                       run_id=run.run_id if run else None)
@@ -1593,7 +1593,7 @@ async def _spawn_subagent(client: AsyncOpenAI, task: str, context: str = "", io:
                 return msg.get("content") or "(no content)"
             status = await _run_tool_calls(client, msg["tool_calls"], repeat_counts, sub_msgs.append, io, session)
             if status == "interrupted":
-                raise asyncio.CancelledError  # 穿透到主 agent 的 _run_tool_calls,停整个 turn
+                raise asyncio.CancelledError  # propagates to the main agent's _run_tool_calls, stopping the whole turn
             if status == "runaway":
                 return "(sub-agent stopped: repeated identical tool calls)"
         return "(sub-agent reached iteration limit)"
@@ -1602,10 +1602,10 @@ async def _spawn_subagent(client: AsyncOpenAI, task: str, context: str = "", io:
 
 
 def _store_attachment(path: str, root: str) -> str:
-    """把用户引用的图片复制进 <root>/.tiny-agent/attachments/(内容寻址,去重)。
+    """Copy user-referenced images into <root>/.tiny-agent/attachments/ (content-addressed, deduplicated).
 
-    返回存储后的绝对路径。原文件移动/删除后历史仍可还原;
-    内容寻址 → 同一图片重复引用只占一份空间。
+    Returns the stored absolute path. History stays restorable after the original file is moved/deleted;
+    content addressing → repeated references to the same image cost one copy.
     """
     import hashlib
     import shutil
@@ -1624,11 +1624,11 @@ def _store_attachment(path: str, root: str) -> str:
 
 
 def _build_user_message(user_input: str, root: str | None = None) -> dict:
-    """解析用户输入中的图片路径，按配置处理为多模态消息或文本描述。
+    """Parse image paths in user input, processing into multimodal messages or text descriptions per configuration.
 
-    root 给定(多模态):图片复制进 attachments,消息持 image_ref 稳定引用——
-    日志/内存不带大段 base64,发送视图在 _fixed_history_view 还原为 data URL。
-    root 为 None:保持旧行为,直接内联 data URL(兼容无 session 的调用)。
+    With root given (multimodal): images are copied into attachments, messages hold stable image_ref references —
+    logs/memory carry no big base64; the send-view reconstitutes data URLs in _fixed_history_view.
+    With root None: legacy behavior, inlining data URLs directly (compatible with session-less calls).
     """
     image_paths = tools.extract_image_paths(user_input)
     if not image_paths:
@@ -1641,7 +1641,7 @@ def _build_user_message(user_input: str, root: str | None = None) -> dict:
                 try:
                     stored = _store_attachment(path, root)
                 except OSError:
-                    # 读不了就不存,退回内联路径让 image_data_url 报出同样的错
+                    # unreadable files aren't stored; fall back to the inline path so image_data_url reports the same error
                     stored = None
                 if stored:
                     mime = tools.image_mime(stored) if hasattr(tools, "image_mime") else "image/png"
@@ -1661,28 +1661,28 @@ def _build_user_message(user_input: str, root: str | None = None) -> dict:
 
 async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, logger: "SessionLogger | None" = None, io: IO | None = None, compact: bool = False,
                    session: Session | None = None) -> None:
-    """处理一条用户消息:循环执行 LLM → 工具,直到模型不再调工具。
+    """Handle one user message: loop LLM → tools until the model stops calling tools.
 
-    compact=True(/compact 或上下文压力触发):本轮是状态快照——不带 tools
-    请求一次,把回复文本直接落盘 NOTES.md 后结束,模型没有机会吐巨型
-    tool-call JSON(截断会让服务端解析 500)。
+    compact=True (/compact or context-pressure triggered): this round is a state snapshot — requested once
+    without tools, the reply text lands directly in NOTES.md and ends; the model gets no chance to emit giant
+    tool-call JSON (truncation would 500 the server-side parse).
 
-    session 提供状态归属:root(工具相对路径)、模型/预算、消息历史、状态统计。
-    不传则构造临时 session 包住传入的 messages(兼容旧调用;状态统计落在
-    模块级 _STATUS 上,CLI 单会话场景行为不变)。
+    session provides state ownership: root (tool relative paths), model/budget, message history, status statistics.
+    Without it, a temporary session wraps the passed messages (legacy-call compatibility; statistics land on
+    the module-level _STATUS — behavior unchanged in the CLI single-session scenario).
 
-    同一 root 同一时刻只允许一轮活跃 run;并发冲突直接拒绝,不排队。
+    At most one active run per root at a time; concurrent conflicts are refused outright, never queued.
 
-    取消 = task.cancel()(Ctrl+C → io.interrupt);
-    io.take_steers() 的运行中插话在每次迭代边界注入为普通 user 消息
-    (行模式 IO 恒空;只有 web 模式 WebIO 提供运行中插话)。
+    Cancellation = task.cancel() (Ctrl+C → io.interrupt);
+    steering queued mid-run from io.take_steers() is injected as normal user messages at each iteration boundary
+    (line-mode IO always empty; only web-mode WebIO provides mid-run steering).
     """
     io = io or IO()
     if session is None:
         session = Session(root=getattr(logger, "project_root", None) or os.getcwd())
         if messages is not None:
             session.messages = messages
-        session.status = _STATUS  # 兼容:CLI/旧调用走模块级状态统计
+        session.status = _STATUS  # compatibility: CLI/legacy calls use module-level statistics
         session.logger = logger
     else:
         messages = session.messages
@@ -1709,7 +1709,7 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
 
     tool_repeat_counts: Counter = Counter()
     pressure_warned = False
-    compacting = compact  # True 期间:请求不带 tools,回复文本直接写 NOTES.md
+    compacting = compact  # while True: requests carry no tools, reply text goes straight to NOTES.md
     compact_tries = 0
 
     try:
@@ -1721,11 +1721,11 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
                     io.write("  [compact retries exhausted; NOTES.md not written]", "warn")
                     return
 
-            # 迭代边界注入运行中排队的插话;compact 收尾阶段不注入,免得打乱状态快照
+            # inject queued mid-run steering at iteration boundaries; not during compact teardown, to avoid scrambling the state snapshot
             if not compacting:
                 for steer in io.take_steers():
                     append(await asyncio.to_thread(_build_user_message, steer, session.root))
-                    # 大段粘贴的插话展开后有几百行,回显只留头尾,不刷屏
+                    # a big pasted steering message expands to hundreds of lines; echo keeps only head and tail, no screen flood
                     steer_lines = steer.split("\n")
                     if len(steer_lines) > 8:
                         steer_shown = "\n".join(steer_lines[:6]) + f"\n   … ({len(steer_lines)} lines)"
@@ -1743,8 +1743,8 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
                 io.write("  [interrupted, control returned]", "warn")
                 return
             if usage is None:
-                # API 错误(stream_step 已打印):伪 Error 消息不进 session,
-                # _STATUS 保留上次值,状态栏不闪 0%;compact 中则重试
+                # API error (already printed by stream_step): pseudo Error messages don't enter the session,
+                # _STATUS keeps its last value so the status bar doesn't flash 0%; during compact, retry
                 if compacting:
                     append({"role": "user", "content": f"The previous request failed. {COMPACT_RETRY_PROMPT}"}, injected=True)
                     continue
@@ -1755,7 +1755,7 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
             completion_tokens = usage["completion"]
             estimated = False
             if prompt_tokens <= 0:
-                # 服务器不回 usage:用估算做压力判断,不显示 0 假装空闲
+                # server doesn't return usage: use estimation for pressure judgment rather than showing 0 and pretending idle
                 prompt_tokens = _estimate_tokens(messages)
                 estimated = True
             session.status["prompt_tokens"] = prompt_tokens
@@ -1774,7 +1774,7 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
                 f" | out {completion_tokens} (reasoning {usage['reasoning']} + text {completion_tokens - usage['reasoning']})]",
                 "dim",
             )
-            # 结构化 usage:单步明细落盘(折叠块/文件留档);轮级汇总在 run_end 发
+            # structured usage: per-step detail persisted (collapse block/file archive); round-level summary emitted at run_end
             step_dur = round(time.time() - step_t0, 1)
             step_usage = {
                 "model": session.model, "prompt": prompt_tokens,
@@ -1795,8 +1795,8 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
             if session.logger:
                 session.logger.usage(**step_usage)
 
-            # compact: 摘要由我们落盘 NOTES.md(本迭代请求不带 tools,
-            # 模型只能回纯文本);未完成/截断的快照只展示在终端,不覆盖上一版
+            # compact: the summary is persisted to NOTES.md by us (this iteration's request carries no tools,
+            # the model can only reply plain text); unfinished/truncated snapshots are only shown in terminal, never overwriting the previous version
             if compacting:
                 content = msg.get("content") or ""
                 problem = _snapshot_finish_problem(content, finish_reason)
@@ -1827,14 +1827,14 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
 
             if not msg.get("tool_calls"):
                 if not compacting and io.pending_steers():
-                    # 尾巴插话:不交回控制权,下一边界注入后继续回答(当场答完,队列清空)
+                    # tail steering: control isn't returned; injected at the next boundary, the answer continues (answered on the spot, queue drained)
                     continue
-                return  # 模型交回控制权
+                return  # the model returns control
 
             try:
                 status = await _run_tool_calls(client, msg["tool_calls"], tool_repeat_counts, append, io, session)
             except (asyncio.CancelledError, KeyboardInterrupt):
-                # 中断点在 _run_tool_calls 之外(极窄窗口),兜底补齐悬空的 tool_call_id
+                # interruption point outside _run_tool_calls (extremely narrow window): backstop-fills dangling tool_call_ids
                 answered = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
                 for tc in msg["tool_calls"]:
                     if tc["id"] not in answered:
@@ -1849,8 +1849,8 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
                 io.write(f"  [identical tool call (same arguments) repeated {REPEAT_LIMIT} times; suspected runaway, control returned]", "warn")
                 return
 
-            # 上下文压力:投影下一次请求——上次 prompt 加上尚未计入的
-            # 新结果(工具输出/插话);无 usage 时全量重估。根据设置自动 compact 或只警告一次
+            # context pressure: project the next request — last prompt plus not-yet-counted
+            # new results (tool output/steering); without usage, full re-estimation. Auto-compact or warn once, per settings
             if estimated:
                 projected = _estimate_tokens(messages)
             else:
@@ -1872,12 +1872,12 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
         raise
     finally:
         io.set_running(False)
-        # 兜底:最后队列检查与结束之间的毫秒级窗口/中断场景的剩余插话,
-        # 落账为正式 user 消息(可见、并入下次回答)——保证两次运行之间队列恒空
+        # backstop: leftover steering from the millisecond window between final queue check and teardown / interruption scenarios,
+        # persisted as proper user messages (visible, folded into the next answer) — guaranteeing the queue is always empty between runs
         try:
             for steer in io.take_steers():
                 append(_build_user_message(steer, session.root))
-        except Exception as e:  # noqa: BLE001 —— 兜底不能反过来吃掉 run 终态
+        except Exception as e:  # noqa: BLE001 — the backstop must not eat the run's terminal state in turn
             io.write(f"  [steer cleanup failed: {e}]", "warn")
         run.finish(terminal)
         session.run = None
@@ -1887,10 +1887,10 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
 
 
 async def _run_shell_direct(command: str, io: IO) -> None:
-    """`!cmd`:直接给用户跑 shell,输出不进模型上下文。
+    """`!cmd`: run a shell command directly for the user; output does not enter model context.
 
-    和 tools.run_bash 的区别:不截断、不写 overflow 文件(那是给模型翻页用的),
-    完整输出直接打到终端。代价是每条 `!` 都是新进程,cd 不跨命令保留。
+    Difference from tools.run_bash: no truncation, no overflow file (those are for model paging),
+    full output goes straight to the terminal. The cost: every `!` is a new process, cd doesn't persist across commands.
     """
     try:
         out, rc, status = await tools.run_shell_collect(command, SHELL_TIMEOUT)
@@ -1913,7 +1913,7 @@ async def _run_shell_direct(command: str, io: IO) -> None:
 
 
 def _read_paste_lines() -> str:
-    """多行输入模式,以空行结束。"""
+    """Multi-line input mode, ended by an empty line."""
     lines = []
     print("  [paste mode, empty line to submit]")
     while True:
@@ -1928,17 +1928,17 @@ def _read_paste_lines() -> str:
 
 
 def _echo_messages(msgs: list, last_n: int, io: IO, injected_indexes: set[int] | None = None) -> None:
-    """回显恢复的历史:last_n 预算只数"真实消息"(user/agent 文本)。
+    """Echo restored history: the last_n budget only counts "real messages" (user/agent text).
 
-    两条真实消息之间的连续工具活动(assistant tool_calls)折叠成一行
-    "→ N tool calls (bash×3, read_file)";自动注入的 compact/resume/pressure
-    用户消息与 tool 结果不单独显示、不占预算;system 单独一行不占预算。
+    Consecutive tool activity between two real messages (assistant tool_calls) collapses into one line
+    "→ N tool calls (bash×3, read_file)"; auto-injected compact/resume/pressure
+    user messages and tool results are neither displayed nor budgeted; system gets its own line outside the budget.
     """
     if last_n <= 0:
         return
     injected_indexes = injected_indexes or set()
 
-    # 1) 归并为展示单元:real 条目 + 中间的 noise(工具名序列)
+    # 1) merge into display units: real entries + intervening noise (tool name sequences)
     items: list[tuple[str, object]] = []
     run: list[str] = []
     for index, m in enumerate(msgs):
@@ -1950,9 +1950,9 @@ def _echo_messages(msgs: list, last_n: int, io: IO, injected_indexes: set[int] |
         elif role == "user":
             text, _images, _known = _parse_content_parts(m.get("content"))
             if index in injected_indexes or _is_injected_text(text):
-                continue  # 机械注入,不显示不占预算
+                continue  # mechanical injection: not displayed, not budgeted
             if not _content_display(m.get("content")):
-                continue  # 空消息,不显示不占预算
+                continue  # empty message: not displayed, not budgeted
             if run:
                 items.append(("noise", run)); run = []
             items.append(("user", m))
@@ -1963,11 +1963,11 @@ def _echo_messages(msgs: list, last_n: int, io: IO, injected_indexes: set[int] |
                     items.append(("noise", run)); run = []
                 items.append(("agent", m))
             run.extend(tc["function"]["name"] for tc in m.get("tool_calls") or [])
-        # role == "tool":折叠进 run,忽略
+        # role == "tool": folded into the run, ignored
     if run:
         items.append(("noise", run))
 
-    # 2) 预算:最后 last_n 条真实条目(system 除外,它总是显示)
+    # 2) budget: the last last_n real entries (system excluded — it always displays)
     def is_counted(kind: str) -> bool:
         return kind in ("user", "agent")
 
@@ -1991,7 +1991,7 @@ def _echo_messages(msgs: list, last_n: int, io: IO, injected_indexes: set[int] |
             counts[nm] = counts.get(nm, 0) + 1
         return ", ".join(nm if c == 1 else f"{nm}×{c}" for nm, c in counts.items())
 
-    # 3) 渲染
+    # 3) render
     for kind, payload in items[start:]:
         if kind == "system":
             io.write(f"  [system prompt: {len(payload.get('content') or '')} chars]", "dim")
@@ -2005,9 +2005,9 @@ def _echo_messages(msgs: list, last_n: int, io: IO, injected_indexes: set[int] |
 
 
 async def _guarded(coro):
-    """task 边界的 KI 守卫:协程内抛出的 KeyboardInterrupt 若在 task 顶层结束,
-    Task.__step 会把它重新抛进 event loop(协程 except 也接不住);在 task 内层
-    先转成 CancelledError,统一为"取消"语义。"""
+    """KI guard at task boundaries: a KeyboardInterrupt thrown inside a coroutine ending at task top level
+    gets re-thrown into the event loop by Task.__step (even coroutine excepts can't catch it); converting it
+    to CancelledError inside the task unifies everything as "cancellation" semantics."""
     try:
         return await coro
     except KeyboardInterrupt:
@@ -2015,8 +2015,8 @@ async def _guarded(coro):
 
 
 async def _spawn_turn(coro, io: IO) -> None:
-    """把一段可中断工作(turn 或 !cmd)包成 task 挂到 io.current_turn,
-    让 Esc / Ctrl+C 有精确的取消目标。"""
+    """Wrap a piece of interruptible work (turn or !cmd) as a task attached to io.current_turn,
+    giving Esc / Ctrl+C a precise cancellation target."""
     task = asyncio.ensure_future(_guarded(coro))
     io.current_turn = task
     try:
@@ -2029,13 +2029,13 @@ def _restore_session(target: str, logger: SessionLogger, io: IO) -> list[dict]:
     meta, restored, injected = SessionLogger.load_detailed(target)
     if not restored:
         raise ValueError("session file is empty or has an unrecognized format")
-    # 只修内存视图,原始日志保持原样。
+    # only the in-memory view is repaired; the original log stays as-is.
     repaired = _repair_missing_receipts(restored)
     if repaired:
         io.write(f"  [note: {repaired} tool call(s) were interrupted before their results were received;"
                  " marked as unknown; verify side effects before retrying]", "warn")
     logger.path = target
-    # 全局账本:恢复时把会话的工作目录带回给 run(旧文件无 meta.root 则回退 cwd)
+    # global ledger: restoration brings the session's working directory back to the run (legacy files without meta.root fall back to cwd)
     logger.project_root = (meta.get("root") or os.getcwd()) if isinstance(meta, dict) else os.getcwd()
     _STATUS.update(prompt_tokens=0, cached_tokens=0, messages=len(restored),
                    total_rounds=0, total_calls=0, total_prompt=0, total_completion=0, total_cached=0)
@@ -2049,7 +2049,7 @@ def _restore_session(target: str, logger: SessionLogger, io: IO) -> list[dict]:
                            completion_tokens=int(last.get("completion") or 0),
                            cached_tokens=int(last.get("cached") or 0))
     except (OSError, ValueError):
-        pass  # 统计重算失败不阻塞恢复,下次 /resume 或新轮次再对齐
+        pass  # statistics recomputation failure never blocks restoration; re-aligned on the next /resume or round
     io.write(f"  [restored {len(restored)} messages: {os.path.basename(target)}; recent messages echoed below]")
     _echo_messages(restored, RESUME_PRINT_N, io, injected_indexes=injected)
     if meta.get("model") and meta.get("model") != MODEL:
@@ -2058,9 +2058,9 @@ def _restore_session(target: str, logger: SessionLogger, io: IO) -> list[dict]:
 
 
 async def repl_loop(client: AsyncOpenAI, messages: list, logger: SessionLogger, io: IO, sys_prompt: str) -> None:
-    """REPL 主循环:读输入 → 分发命令 / run_turn。
+    """REPL main loop: read input → dispatch command / run_turn.
 
-    io.read_input 阻塞返回一条输入;EOFError/CancelledError = 退出。
+    io.read_input blocks returning one input; EOFError/CancelledError = exit.
     """
     global CTX_BUDGET, MODEL, PRESSURE_RATIO
     while True:
@@ -2088,7 +2088,7 @@ async def repl_loop(client: AsyncOpenAI, messages: list, logger: SessionLogger, 
             io.write(f"  {'!cmd':<10} run a shell command directly (output does not enter the model context)")
             continue
         if user_input == "/skill" or user_input.startswith("/skill "):
-            _skill_catalog()  # 刷新用户刚新增的 skills，但不改当前 system prompt
+            _skill_catalog()  # refresh newly added user skills without changing the current system prompt
             name = user_input[len("/skill"):].strip()
             if not name:
                 if not _AVAILABLE_SKILLS:
@@ -2146,7 +2146,7 @@ async def repl_loop(client: AsyncOpenAI, messages: list, logger: SessionLogger, 
                 target = files[int(arg) - 1] if int(arg) <= len(files) else None
             elif os.path.isfile(arg):
                 target = arg
-            else:  # 按文件名模糊匹配
+            else:  # fuzzy match by filename
                 cands = [p for p in files if arg in os.path.basename(p)]
                 target = cands[0] if len(cands) == 1 else None
                 if len(cands) > 1:
@@ -2162,15 +2162,15 @@ async def repl_loop(client: AsyncOpenAI, messages: list, logger: SessionLogger, 
                 continue
             continue
         if user_input == "/new":
-            # 仅在新会话边界重建提示:/detect 后的模型/预算、新增的 AGENTS.md
-            # 在此生效;进行中的会话前缀保持不变(保住 prefix cache)
+            # prompts rebuilt only at new-session boundaries: post-/detect model/budget and newly added AGENTS.md
+            # take effect here; in-flight sessions keep their prefix unchanged (preserving prefix cache)
             sys_prompt = _system_prompt(os.getcwd())
             messages = [{"role": "system", "content": sys_prompt}]
-            logger.start(sys_prompt, root=os.getcwd())  # 开新 session 日志文件
+            logger.start(sys_prompt, root=os.getcwd())  # start a new session log file
             _STATUS["prompt_tokens"] = 0
             _STATUS["cached_tokens"] = 0
             _STATUS["messages"] = len(messages)
-            # 自动从 NOTES.md 恢复状态,无需手工 read_file
+            # auto-restore state from NOTES.md, no manual read_file needed
             notes_path = "NOTES.md"
             notes_loaded = False
             if os.path.isfile(notes_path) and os.path.getsize(notes_path) > 0:
@@ -2205,8 +2205,8 @@ async def repl_loop(client: AsyncOpenAI, messages: list, logger: SessionLogger, 
             if not user_input:
                 continue
         if user_input == "/compact":
-            # 手动 compact:不带 tools 的快照迭代,回复文本落盘 NOTES.md 后停止;
-            # 然后用户 /new 重开会自动恢复
+            # manual compact: a tool-less snapshot iteration; reply text lands in NOTES.md then stops;
+            # then the user's /new auto-restores
             io.write("  [compact: asking the model to snapshot current state into NOTES.md]")
             try:
                 await _spawn_turn(run_turn(client, messages, COMPACT_PROMPT, logger, io, compact=True), io)
@@ -2234,7 +2234,7 @@ def _make_terminal_io() -> TerminalIO:
 
 async def _line_main(client: AsyncOpenAI, messages: list, logger: SessionLogger,
                      io: IO, sys_prompt: str, initial: str) -> None:
-    """行模式主协程:先跑 argv 里的初始任务(若有),再进 REPL。"""
+    """Line-mode main coroutine: run the initial task from argv (if any), then enter the REPL."""
     if initial:
         try:
             await _spawn_turn(run_turn(client, messages, initial, logger, io), io)
@@ -2245,14 +2245,14 @@ async def _line_main(client: AsyncOpenAI, messages: list, logger: SessionLogger,
 
 def _run_line_mode(client: AsyncOpenAI, messages: list, logger: SessionLogger,
                    io: IO, sys_prompt: str, initial: str) -> None:
-    """行模式驱动:自管 event loop(不走 asyncio.run,它的 SIGINT handler 会把
-    KeyboardInterrupt 从 loop 内部抛出来,任务侧接不住)。
+    """Line-mode driver: self-managed event loop (not asyncio.run — its SIGINT handler throws
+    KeyboardInterrupt from inside the loop, which the task side can't catch).
 
-    Ctrl+C 的两种落点(C 路线:turn 中无常驻 prompt,终端处于 cooked 模式):
-    - turn 运行中:SIGINT → run_until_complete 抛出 → 这里取消 io.current_turn
-      (只中断当前轮,回提示符)
-    - 提示符处:prompt_toolkit 收到 Ctrl+C 键 → prompt_async 抛 KeyboardInterrupt
-      → read_input 译为 EOF → repl_loop 退出
+    Ctrl+C's two landing spots (route C: no resident prompt during turns, terminal in cooked mode):
+    - mid-turn: SIGINT → raised out of run_until_complete → here cancels io.current_turn
+      (interrupts only the current round, back to prompt)
+    - at prompt: prompt_toolkit receives the Ctrl+C key → prompt_async raises KeyboardInterrupt
+      → read_input translates to EOF → repl_loop exits
     """
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
@@ -2266,9 +2266,9 @@ def _run_line_mode(client: AsyncOpenAI, messages: list, logger: SessionLogger,
                 except KeyboardInterrupt:
                     t = io.current_turn
                     if t is not None and not t.done():
-                        t.cancel()  # turn 中:只中断当前轮,回提示符
+                        t.cancel()  # mid-turn: interrupt only the current round, back to prompt
                     elif not main_task.done():
-                        main_task.cancel()  # 提示符处/其他:退出
+                        main_task.cancel()  # at prompt/other: exit
                 except asyncio.CancelledError:
                     break
         finally:
@@ -2285,10 +2285,10 @@ def _run_line_mode(client: AsyncOpenAI, messages: list, logger: SessionLogger,
 
 
 def _migrate_sessions(source_root: str) -> None:
-    """一次性迁移:把 <source_root>/.tiny-agent/sessions/ 搬进全局 ~/.tiny-agent/sessions/。
+    """One-time migration: move <source_root>/.tiny-agent/sessions/ into the global ~/.tiny-agent/sessions/.
 
-    搬前 tar 备份;meta 补 root=source_root;同名文件跳过(视为已迁移)。工件(attachments/
-    outputs/deliverables)不搬——它们属于项目。"""
+    tar backup before moving; meta gets root=source_root backfilled; same-name files skipped (treated as migrated). Artifacts (attachments/
+    outputs/deliverables) are not moved — they belong to the project."""
     import tarfile
 
     src_dir = os.path.join(source_root, ".tiny-agent", "sessions")
@@ -2336,7 +2336,7 @@ def main() -> None:
     global CTX_BUDGET, MODEL, PRESSURE_RATIO
 
     if "--web" in sys.argv:
-        # 默认仍是 CLI;--web 切到本机 Web UI(单用户、指定项目)
+        # default is still CLI; --web switches to the local Web UI (single user, designated project)
         import web
         web.main([a for a in sys.argv[1:] if a != "--web"])
         return
@@ -2364,13 +2364,13 @@ def main() -> None:
         return
     project_root = os.path.abspath(dir_arg) if dir_arg else os.getcwd()
     if dir_arg:
-        os.chdir(project_root)  # --dir:进程整体搬进项目(AGENTS.md/工具相对路径随之对齐)
+        os.chdir(project_root)  # --dir: move the whole process into the project (AGENTS.md/tool relative paths align accordingly)
     io = _make_terminal_io()
 
     def bwrite(text: str = "", style: str = "") -> None:
         io.write(text, style)
 
-    # 自动探测 llama-server,除非环境变量或 .env 已显式指定 model 和 ctx
+    # auto-probe llama-server, unless model and ctx were explicitly set via env or .env
     if not (_explicit("TINY_AGENT_CTX") and _explicit("TINY_AGENT_MODEL")):
         bwrite("  [detecting server model & context...]", "dim")
         _ctx, _model = _detect_server_props(BASE_URL)

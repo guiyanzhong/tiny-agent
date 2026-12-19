@@ -1,7 +1,7 @@
-"""PTY 端到端:真终端里跑 agent.py 子进程 + 假 OpenAI SSE 上游。
+"""PTY end-to-end: agent.py subprocess in a real terminal + fake OpenAI SSE upstream.
 
-覆盖 B5 验收:argv 首轮、两轮假流、第二轮请求快照、Ctrl+C 后仍能对话。
-慢/环境敏感,失败信息保留终端输出便于诊断。
+Covers B5 acceptance: argv first round, two fake rounds, second-round request snapshot, conversation still works after Ctrl+C.
+Slow/environment-sensitive; failure output keeps terminal content for diagnosis.
 """
 import json
 import os
@@ -28,14 +28,14 @@ def _sse_chunk(content=None, finish=None):
 
 
 class _FakeUpstream:
-    """最小 OpenAI 流式兼容服务:按序返回预设回复,记录每次请求快照。
+    """Minimal OpenAI streaming-compatible service: returns preset replies in order, records a snapshot of each request.
 
-    replies 元素:(文本, 正文后延迟秒数)。延迟让 Ctrl+C 有窗口落在回合中途。
+    replies elements: (text, delay seconds after body). The delay gives Ctrl+C a window mid-round.
     """
 
     def __init__(self, replies):
         self.replies = list(replies)
-        self.requests = []  # 每次请求的 messages 快照(收到即定稿,不会再变)
+        self.requests = []  # messages snapshot per request (frozen on receipt, never changes)
 
     def handler_cls(self):
         upstream = self
@@ -85,9 +85,9 @@ class _FakeUpstream:
 
 class _PtySession:
     def __init__(self, argv, env, cwd):
-        # pty.fork(而非 openpty+Popen):子进程成为 session leader 并把 slave
-        # 设为控制终端、自带前台进程组——否则 cooked 模式下 Ctrl+C(\x03→SIGINT)
-        # 会发往"不存在的前台组"而凭空消失,测试环境与真实终端不一致。
+        # pty.fork (rather than openpty+Popen): the child becomes a session leader with the slave
+        # as controlling terminal and its own foreground process group — otherwise in cooked mode Ctrl+C (\x03→SIGINT)
+        # would be sent to a "nonexistent foreground group" and vanish, making the test environment diverge from real terminals.
         import pty
         self.pid, self.master = pty.fork()
         if self.pid == 0:  # child
@@ -98,9 +98,9 @@ class _PtySession:
                 os._exit(127)
         import fcntl, struct, termios
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
-        # 忠实终端:prompt_toolkit 会在渲染前后发 CPR 查询(\x1b[6n),无人应答时
-        # 其退出清理会拖到 cpr_timeout(~0.5s),期间把终端打回 raw,Ctrl+C 就会
-        # 落进这个窗口而凭空丢失。用 pyte 跟踪光标并即时应答,模拟真实终端。
+        # faithful terminal: prompt_toolkit sends CPR queries (\x1b[6n) around rendering; unanswered,
+        # its exit cleanup drags on for cpr_timeout (~0.5s) with the terminal back in raw mode, and Ctrl+C
+        # landing in this window vanishes. pyte tracks the cursor and answers promptly, simulating a real terminal.
         try:
             import pyte
             self._screen = pyte.Screen(120, 40)
@@ -108,15 +108,15 @@ class _PtySession:
         except ImportError:
             self._screen = None
         self.buf = ""
-        self.pos = 0  # read_until 的消费位
+        self.pos = 0  # consumption position for read_until
 
     def _answer_dsr(self, data: bytes) -> None:
-        """应答输出流里的 DSR 查询(ESC[6n → ESC[row;colR),模拟真实终端。"""
+        """Answer DSR queries in the output stream (ESC[6n → ESC[row;colR), simulating a real terminal."""
         if b"\x1b[6n" not in data:
             return
         if self._screen is not None:
             row, col = self._screen.cursor.y + 1, self._screen.cursor.x + 1
-        else:  # 无 pyte:退化应答,仍能让 prompt_toolkit 的 CPR 等待及时结束
+        else:  # without pyte: degraded answering, still ends prompt_toolkit's CPR wait promptly
             row, col = 1, 1
         os.write(self.master, f"\x1b[{row};{col}R".encode())
 
@@ -127,8 +127,8 @@ class _PtySession:
             return False
 
     def read_until(self, pattern: str, timeout: float = 15) -> str:
-        # 只在未消费区间找 pattern,命中后推进消费位——否则旧的 "you>" 会让
-        # 后续同步全部错位(turn 未结束就写入,变成 cooked 模式 typeahead 回显)。
+        # search only the unconsumed region, advancing the consumption position on hit — otherwise a stale "you>" would
+        # misalign all later synchronization (writing before the turn ends becomes cooked-mode typeahead echo).
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             idx = self.buf.find(pattern, self.pos)
@@ -173,7 +173,7 @@ class _PtySession:
             pass
 
 
-@pytest.mark.skipif(not os.path.exists("/dev/ptmx"), reason="需要 PTY")
+@pytest.mark.skipif(not os.path.exists("/dev/ptmx"), reason="needs PTY")
 def test_pty_two_rounds_and_ctrl_c(tmp_path):
     upstream = _FakeUpstream([("REPLY-ONE", 0), ("REPLY-TWO", 0), ("REPLY-THREE", 5), ("REPLY-FOUR", 0)])
     srv = upstream.serve()
@@ -184,32 +184,32 @@ def test_pty_two_rounds_and_ctrl_c(tmp_path):
     env["TERM"] = "xterm"
     sess = _PtySession(["python3", os.path.join(REPO, "agent.py"), "第一轮任务"], env, str(tmp_path))
     try:
-        # argv 首轮任务:回复一到
+        # argv first-round task: reply one arrives
         sess.read_until("REPLY-ONE", timeout=20)
         assert len(upstream.requests) == 1
         first_snapshot = upstream.requests[0]
         assert any("第一轮任务" in json.dumps(m, ensure_ascii=False) for m in first_snapshot)
 
-        # 第二轮:从 REPL 输入,回复二;第二次请求应包含首轮完整历史
+        # second round: input from REPL, reply two; the second request should contain the complete first-round history
         sess.read_until("you>", timeout=10)
         sess.write("第二轮问题\n")
         sess.read_until("REPLY-TWO", timeout=15)
         assert len(upstream.requests) == 2
         second = upstream.requests[1]
         roles = [m.get("role") for m in second]
-        assert roles.count("user") >= 2  # 第一轮 + 第二轮都在
+        assert roles.count("user") >= 2  # both first and second rounds present
         assert any("REPLY-ONE" in json.dumps(m, ensure_ascii=False) for m in second)
 
-        # Ctrl+C 打在回合中途(第三轮响应有 5s 延迟窗):中断当前轮,
-        # 会话不死,第四轮仍能正常完成
+        # Ctrl+C lands mid-round (third-round response has a 5s delay window): interrupts the current round,
+        # the session survives, the fourth round still completes normally
         sess.read_until("you>", timeout=10)
         sess.write("第三轮\n")
-        time.sleep(1.0)  # 第三轮请求已发出,正在等慢响应
-        sess.write("\x03")  # Ctrl+C 中断当前轮
+        time.sleep(1.0)  # third-round request sent, waiting on the slow response
+        sess.write("\x03")  # Ctrl+C interrupts the current round
         time.sleep(1.0)
         sess.write("第四轮\n")
         sess.read_until("REPLY-FOUR", timeout=15)
-        assert len(upstream.requests) >= 3  # 第四轮真的发出了新请求
+        assert len(upstream.requests) >= 3  # the fourth round really issued a new request
     finally:
         sess.close()
         srv.shutdown()

@@ -1,7 +1,7 @@
-"""tiny-agent 工具层:bash / read_file / write_file / edit_file + 截断逻辑。
+"""tiny-agent tool layer: bash / read_file / write_file / edit_file + truncation logic.
 
-截断哲学:本地模型 prefill 慢,tool output 每多 1K token 就是 2-10 秒等待,
-所以阈值压得比云端 agent 狠得多。超限的 bash 完整输出写盘,模型可翻页读回。
+Truncation philosophy: local prefill is slow — every 1K tokens of tool output is 2-10 seconds of waiting,
+so thresholds are squeezed far harder than cloud agents. Oversized bash output is spilled to disk in full; the model can page it back.
 """
 from __future__ import annotations
 
@@ -19,21 +19,21 @@ import tempfile
 import time
 import urllib.request
 
-# 多模态配置,由 agent.py 调用 configure() 设置
+# multimodal config, set by agent.py calling configure()
 _MULTIMODAL = False
 
-# 客户模式状态;enable/disable_customer_mode 管理
+# customer mode state; managed by enable/disable_customer_mode
 _CUSTOMER_MODE = False
 _TOOLS_SPEC_BACKUP: list | None = None
 _TAVILY_API_KEY: str | None = None
 
-# ---- 截断参数(跑完 bench_speed.py 后按实测 prefill 速度调整)----
-BASH_MAX_CHARS = 8_000       # bash 输出硬预算(字符,约 2K token);提示与路径计入
-READ_DEFAULT_LIMIT = 300     # read_file 默认最多返回行数
-READ_MAX_LINE_CHARS = 300    # 单行超长截断
-BASH_TIMEOUT = 600           # 秒（10 分钟，适配长编译/数据处理）
+# ---- truncation parameters (tune against measured prefill speed after running a bench) ----
+BASH_MAX_CHARS = 8_000       # hard budget for bash output (chars, ~2K tokens); notice and path count toward it
+READ_DEFAULT_LIMIT = 300     # default max lines returned by read_file
+READ_MAX_LINE_CHARS = 300    # truncation for a single over-long line
+BASH_TIMEOUT = 600           # seconds (10 min, accommodates long builds/data processing)
 OVERFLOW_DIR = ".tiny-agent/outputs"
-_OVERFLOW_SEQ = itertools.count()  # 并行时避免输出落盘文件名撞车
+_OVERFLOW_SEQ = itertools.count()  # avoids spill filename collisions under parallelism
 
 
 def _overflow_dir(root: str | None = None) -> str:
@@ -41,7 +41,7 @@ def _overflow_dir(root: str | None = None) -> str:
 
 
 def _write_overflow(kind: str, text: str, root: str | None = None) -> str:
-    """完整输出落盘,返回路径(bash/web 共用)。"""
+    """Spill full output to disk, return the path (shared by bash/web)."""
     directory = _overflow_dir(root)
     os.makedirs(directory, exist_ok=True)
     path = os.path.join(directory, f"{kind}-{int(time.time() * 1000)}-{next(_OVERFLOW_SEQ):06d}.txt")
@@ -51,7 +51,7 @@ def _write_overflow(kind: str, text: str, root: str | None = None) -> str:
 
 
 def cleanup_outputs(keep_days: int, directory: str = OVERFLOW_DIR) -> int:
-    """删除 keep_days 天前的溢出输出文件(bash-*/web-*.txt)。keep_days<=0 不清理。"""
+    """Delete overflow output files (bash-*/web-*.txt) older than keep_days days. keep_days<=0 disables cleanup."""
     if keep_days <= 0 or not os.path.isdir(directory):
         return 0
     cutoff = time.time() - keep_days * 86400
@@ -68,7 +68,7 @@ def cleanup_outputs(keep_days: int, directory: str = OVERFLOW_DIR) -> int:
             continue
     return removed
 
-# 图片路径识别
+# image path recognition
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 _IMAGE_PATH_RE = re.compile(
     r'''(?:"([^"]+?)")|(?:'([^']+?)')|(\S+?\.(?:png|jpg|jpeg|gif|webp|bmp))''',
@@ -77,14 +77,14 @@ _IMAGE_PATH_RE = re.compile(
 
 
 def _expand(path: str) -> str:
-    """展开 ~ 和环境变量,让模型传 '~/foo' 也能用。"""
+    """Expand ~ and env vars, so '~/foo' from the model works too."""
     return os.path.expandvars(os.path.expanduser(path))
 
 
 def _resolve(path: str, root: str | None = None) -> str:
-    """展开 ~ 和环境变量;相对路径在 root 下解析(root=None = 进程 cwd,向后兼容)。
+    """Expand ~ and env vars; relative paths resolve under root (root=None = process cwd, backward compatible).
 
-    绝对路径不受 root 限制——这是个人工具,不假装沙箱。
+    Absolute paths are not confined by root — this is a personal tool, not a pretend sandbox.
     """
     p = _expand(path)
     if root and not os.path.isabs(p):
@@ -93,7 +93,7 @@ def _resolve(path: str, root: str | None = None) -> str:
 
 
 def extract_image_paths(text: str) -> list[tuple[str, str]]:
-    """从用户输入中提取图片文件路径，返回 [(原始token, 展开后路径)]。"""
+    """Extract image file paths from user input, returning [(raw token, expanded path)]."""
     found = []
     for m in _IMAGE_PATH_RE.finditer(text):
         raw = m.group(1) or m.group(2) or m.group(3)
@@ -108,7 +108,7 @@ def extract_image_paths(text: str) -> list[tuple[str, str]]:
 
 
 def image_data_url(image_path: str, max_size: int = 1536) -> str:
-    """把图片文件转为 data URL，支持缩放和格式转换。"""
+    """Convert an image file to a data URL, with resizing and format conversion."""
     path = _expand(image_path)
     ext = os.path.splitext(path)[1].lower()
     mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
@@ -130,7 +130,7 @@ def image_data_url(image_path: str, max_size: int = 1536) -> str:
 
 
 def _view_image(image_path: str, root: str | None = None) -> str | list:
-    """多模态模型看图:返回 image_url content parts,主模型直接读图。"""
+    """Multimodal image viewing: return image_url content parts for the main model to read directly."""
     if not _MULTIMODAL:
         return "Error: view_image requires a multimodal model."
     path = _resolve(image_path, root)
@@ -262,7 +262,7 @@ TOOLS_SPEC = _BASE_TOOLS_SPEC
 
 
 def make_tools_spec(multimodal: bool, web: bool = False) -> list:
-    """根据主模型能力和开关生成工具 schema。"""
+    """Generate the tool schema according to main-model capabilities and switches."""
     spec = list(_BASE_TOOLS_SPEC)
     if web:
         spec.append({
@@ -313,9 +313,9 @@ def make_tools_spec(multimodal: bool, web: bool = False) -> list:
 
 
 def enable_customer_mode() -> None:
-    """客户模式(D4):bash 移出工具面(写守卫逃生门,fail-closed);写工具保留但限 output/。
+    """Customer mode (D4): bash is removed from the tool surface (write-guard escape hatch, fail-closed); write tools stay but are confined to output/.
 
-    进程级开关:--web --customer 整机交付形态下,一个进程要么是客户模式要么不是。
+    Process-level switch: in the --web --customer appliance delivery form, a process is either customer mode or not.
     """
     global _CUSTOMER_MODE, _TOOLS_SPEC_BACKUP
     if _CUSTOMER_MODE:
@@ -326,7 +326,7 @@ def enable_customer_mode() -> None:
 
 
 def disable_customer_mode() -> None:
-    """恢复完整工具面(测试与正常模式用)。"""
+    """Restore the full tool surface (for tests and normal mode)."""
     global _CUSTOMER_MODE, _TOOLS_SPEC_BACKUP
     _CUSTOMER_MODE = False
     if _TOOLS_SPEC_BACKUP is not None:
@@ -335,9 +335,9 @@ def disable_customer_mode() -> None:
 
 
 def _customer_write_allowed(path: str, root: str | None) -> bool:
-    """客户模式写约束:只允许 <root>/output/ 与 <root>/.tiny-agent/ 下。
+    """Customer-mode write constraint: only under <root>/output/ and <root>/.tiny-agent/.
 
-    无 root(旧调用)按进程 cwd 当 root——客户模式总是伴随 --root 启动,语义一致。
+    Without root (legacy calls), process cwd acts as root — customer mode always launches with --root anyway, so semantics agree.
     """
     base = os.path.abspath(root or os.getcwd())
     full = os.path.abspath(path)
@@ -351,7 +351,7 @@ def _customer_write_allowed(path: str, root: str | None) -> bool:
 def configure(multimodal: bool = False,
               web: bool = False,
               tavily_key: str | None = None) -> None:
-    """由 agent.py 调用，设置多模态和 web 工具配置。"""
+    """Called by agent.py to set multimodal and web tool configuration."""
     global TOOLS_SPEC, _MULTIMODAL, _TAVILY_API_KEY
     _MULTIMODAL = multimodal
     _TAVILY_API_KEY = tavily_key
@@ -359,8 +359,8 @@ def configure(multimodal: bool = False,
 
 
 def _budget_parts(max_chars: int, notice: str, suffix: str = "") -> tuple[int, int]:
-    """在 max_chars 硬预算内分配首尾字符数;notice/suffix/换行先计入。"""
-    fixed = len(notice) + len(suffix) + 4  # 拼接换行
+    """Allocate head/tail character counts within the max_chars hard budget; notice/suffix/newlines count first."""
+    fixed = len(notice) + len(suffix) + 4  # joining newlines
     keep = max(max_chars - fixed, 0)
     head_len = int(keep * 0.7)
     return head_len, keep - head_len
@@ -372,9 +372,9 @@ def _truncation_notice(total_desc: str, path: str) -> str:
 
 
 def cap_output(text: str, max_chars: int, kind: str, root: str | None = None) -> str:
-    """严格字符预算的首尾截断:结果(含提示与路径)不超过 max_chars。
+    """Head/tail truncation under a strict character budget: the result (including notice and path) never exceeds max_chars.
 
-    首尾不重叠(单行 2 万字符不会放大成 4 万);全文落盘,可按行或字符区间取回。
+    Head and tail never overlap (a 20k-char single line won't inflate to 40k); full text is spilled to disk, retrievable by line or character range.
     """
     if len(text) <= max_chars:
         return text
@@ -387,7 +387,7 @@ def cap_output(text: str, max_chars: int, kind: str, root: str | None = None) ->
 
 
 def _cap_spilled(path: str, total_bytes: int, max_chars: int, suffix: str = "") -> str:
-    """输出已流式落盘时,只读回首尾字节窗口拼装预算内结果,不把全文读回内存。"""
+    """When output was spilled streaming, read back only the head/tail byte windows to assemble the in-budget result — never pull the full text back into memory."""
     notice = _truncation_notice(f"{total_bytes} bytes total", path)
     head_len, tail_len = _budget_parts(max_chars, notice, suffix)
     size = os.path.getsize(path)
@@ -401,8 +401,8 @@ def _cap_spilled(path: str, total_bytes: int, max_chars: int, suffix: str = "") 
 
 
 class _StreamKeeper:
-    """bash 输出的流式有界保留:不超过阈值全留内存;超过即开 overflow
-    文件流式落盘并释放内存缓冲——峰值内存与输出体积脱钩。"""
+    """Streaming bounded retention of bash output: below the threshold it all stays in memory; beyond it an overflow
+    file is opened for streaming spill and the memory buffer is released — peak memory is decoupled from output size."""
 
     def __init__(self, kind: str, spill_bytes: int, root: str | None = None):
         self.kind = kind
@@ -438,7 +438,7 @@ class _StreamKeeper:
 
 
 async def _collect_process_output(proc, feed) -> None:
-    """持续读取合并输出,逐块喂给 feed;feed 外部可见,中途取消也能保留已读部分。"""
+    """Continuously read merged output and feed it chunk by chunk to feed; feed is externally visible, so partial content survives mid-cancel."""
     assert proc.stdout is not None
     while True:
         chunk = await proc.stdout.read(65536)
@@ -451,7 +451,7 @@ async def _collect_process_output(proc, feed) -> None:
 def _signal_process_tree(proc, sig) -> None:
     if os.name == "posix":
         try:
-            os.killpg(proc.pid, sig)  # start_new_session 使 pgid == pid
+            os.killpg(proc.pid, sig)  # start_new_session makes pgid == pid
             return
         except (ProcessLookupError, PermissionError):
             pass
@@ -463,7 +463,7 @@ def _signal_process_tree(proc, sig) -> None:
 
 
 async def _stop_process_tree(proc, collect_task: asyncio.Task, grace: float = 0.5) -> None:
-    """先 TERM 后 KILL,每步有界;收尾不得无限期等后代释放管道。"""
+    """TERM first, then KILL, each step bounded; cleanup must not wait indefinitely for descendants to release pipes."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         if collect_task.done():
             return
@@ -484,17 +484,17 @@ async def _stop_process_tree(proc, collect_task: asyncio.Task, grace: float = 0.
 
 
 async def _run_shell(command: str, timeout: float, feed, cwd: str | None = None) -> tuple[int, str]:
-    """asyncio subprocess:输出逐块喂 feed;超时或被 cancel 即停止进程树。
+    """asyncio subprocess: output is fed to feed chunk by chunk; timeout or cancellation stops the process tree.
 
-    返回 (returncode, status);status: "ok" | "timeout"。
-    取消以 asyncio.CancelledError 形式向上传播;feed 已收到的部分保留。
-    进程组收尾有上限,不等孙子进程自然退出。
+    Returns (returncode, status); status: "ok" | "timeout".
+    Cancellation propagates upward as asyncio.CancelledError; what feed already received is retained.
+    Process-group cleanup is bounded; grandchildren are not waited on for natural exit.
     """
     popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
     proc = await asyncio.create_subprocess_exec(
         "bash", "-c", command,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        stdin=asyncio.subprocess.DEVNULL,  # 需要交互输入的命令直接失败,不静默挂死
+        stdin=asyncio.subprocess.DEVNULL,  # commands needing interactive input fail fast instead of silently hanging
         cwd=cwd or None,
         **popen_kwargs,
     )
@@ -512,16 +512,16 @@ async def _run_shell(command: str, timeout: float, feed, cwd: str | None = None)
 
 
 async def run_shell_collect(command: str, timeout: float, cwd: str | None = None) -> tuple[str, int, str]:
-    """收集完整输出的旧接口(`!cmd` 直沿用):返回 (合并输出, returncode, status)。"""
+    """Legacy interface collecting full output (used by `!cmd`): returns (merged output, returncode, status)."""
     chunks: list[bytes] = []
     rc, status = await _run_shell(command, timeout, chunks.append, cwd)
     return b"".join(chunks).decode(errors="replace"), rc, status
 
 
 async def run_bash(command: str, cwd: str | None = None) -> str:
-    """执行 bash,返回硬预算内的输出;超限部分流式落盘,内存与输出体积脱钩。
+    """Run bash, return output within the hard budget; overflow streams to disk — memory decoupled from output size.
 
-    cwd: 工作目录(项目根);None = 进程 cwd(向后兼容)。
+    cwd: working directory (project root); None = process cwd (backward compatible).
     """
     keeper = _StreamKeeper("bash", BASH_MAX_CHARS, root=cwd)
     try:
@@ -544,7 +544,7 @@ def _read_file(path: str, offset: int = 1, limit: int = READ_DEFAULT_LIMIT,
                root: str | None = None) -> str:
     path = _resolve(path, root)
     if char_offset is not None or char_limit is not None:
-        # 字符区间模式:长单行(单行 JSON、机器输出)按字符取任意段
+        # character-range mode: long single lines (single-line JSON, machine output) can be sliced by character position
         try:
             with open(path) as f:
                 content = f.read()
@@ -587,7 +587,7 @@ def _write_all(fd: int, data: bytes) -> None:
 
 
 def _atomic_write_bytes(path: str, data: bytes) -> None:
-    """同目录临时写入 + fsync + os.replace；失败不破坏原文件。"""
+    """Same-directory temp write + fsync + os.replace; failure leaves the original file intact."""
     directory = os.path.dirname(path) or "."
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=directory)
@@ -616,8 +616,8 @@ def _atomic_write_bytes(path: str, data: bytes) -> None:
 
 
 def _atomic_write_text(path: str, content: str) -> None:
-    """UTF-8 字节原样写入，不做换行转换；已有普通文件保留权限位，
-    新文件固定 0644；符号链接本身被替换，不跟随目标。"""
+    """Write UTF-8 bytes as-is without newline conversion; existing regular files keep their permission bits,
+    new files are fixed at 0644; a symlink itself is replaced rather than followed."""
     _atomic_write_bytes(path, content.encode("utf-8"))
 
 
@@ -680,7 +680,7 @@ _WEB_FETCH_MAX_CHARS = 6000
 
 
 def _web_search(query: str, search_depth: str = "basic") -> str:
-    """Tavily Search API。输出紧凑纯文本,适配小上下文。"""
+    """Tavily Search API. Compact plain-text output, suited to small contexts."""
     if not _TAVILY_API_KEY:
         return "Error: web_search enabled but TAVILY_API_KEY is not set."
     if search_depth not in ("basic", "advanced"):
@@ -701,7 +701,7 @@ def _web_search(query: str, search_depth: str = "basic") -> str:
             data = json.loads(resp.read())
     except urllib.error.HTTPError as e:
         if e.code in (429, 432):
-            # 配额耗尽/限流——明确告诉模型别重试,换 web_fetch 抓搜索引擎结果页
+            # quota exhausted/rate-limited — tell the model plainly not to retry; use web_fetch on a search results page instead
             return (
                 "Error: Tavily quota exhausted or rate limited (HTTP %d). Do NOT retry web_search. "
                 "Use web_fetch on https://www.bing.com/search?q=<url-encoded-query> or "
@@ -719,11 +719,11 @@ def _web_search(query: str, search_depth: str = "basic") -> str:
     return "\n".join(lines) or "(no results)"
 
 
-_WEB_RAW_BYTES_CAP = 2_000_000  # 先读全量 body 再抽文本;截断原始 HTML 会切在半截 tag 上
+_WEB_RAW_BYTES_CAP = 2_000_000  # read the full body before extracting text; truncated raw HTML can cut mid-tag
 
 
 def _extract_readable_text(html: str) -> tuple[str, str]:
-    """剥 HTML → (title, text)。无外部依赖。"""
+    """Strip HTML → (title, text). No external dependencies."""
     for tag in ("script", "style", "nav", "footer", "header", "aside",
                 "noscript", "svg", "form", "button"):
         html = re.sub(rf"<{tag}[^>]*>.*?</{tag}>", "", html, flags=re.DOTALL | re.IGNORECASE)
@@ -737,10 +737,10 @@ def _extract_readable_text(html: str) -> tuple[str, str]:
 
 
 def _web_fetch(url: str) -> str:
-    """抓网页返回可读文本。仅校验 scheme;内网/本机不拦(curl 反正能绕,这里是个人工具)。
+    """Fetch a web page and return readable text. Only the scheme is validated; intranet/localhost is not blocked (curl could bypass it anyway — this is a personal tool).
 
-    先抽干净文本再截断;超限时完整文本落盘,模型可 read_file/grep 翻页,
-    保证哈希/版本号这类逐字精确的值仍然可取。
+    Clean text is extracted first, then truncated; on overflow the full text is spilled to disk so the model can page with read_file/grep,
+    keeping character-exact values like hashes and version numbers retrievable.
     """
     if not url.lower().startswith(("http://", "https://")):
         return "Error: url must start with http:// or https://"
@@ -760,7 +760,7 @@ def _web_fetch(url: str) -> str:
     if "html" in ctype:
         title, text = _extract_readable_text(raw)
     else:
-        title, text = "", raw.strip()  # JSON/CSV/纯文本:不剥,原样返回
+        title, text = "", raw.strip()  # JSON/CSV/plain text: no stripping, returned as-is
     if not text:
         return f"Title: {title}\nURL: {url} (HTTP {status})\n(no readable text extracted)"
     if len(text) > _WEB_FETCH_MAX_CHARS:
@@ -773,7 +773,7 @@ def _web_fetch(url: str) -> str:
     return f"Title: {title}\nURL: {url} (HTTP {status})\n\n{text}{cap_note}"
 
 
-# ---------- recall(全局会话记忆:检索/回看其他 session 的账本) ----------
+# ---------- recall (global session memory: search/revisit other sessions' ledgers) ----------
 
 
 def _sessions_home() -> str:
@@ -782,7 +782,7 @@ def _sessions_home() -> str:
 
 
 def _msg_text(content) -> str:
-    """message.content → 纯文本(str 或 parts 列表)。"""
+    """message.content → plain text (str or parts list)."""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -795,7 +795,7 @@ def _msg_text(content) -> str:
 
 
 def _recall(args: dict, root: str | None = None) -> str:
-    """检索/回看全局会话账本。只读;仅限本机 ~/.tiny-agent/sessions。"""
+    """Search/revisit the global session ledgers. Read-only; limited to this machine's ~/.tiny-agent/sessions."""
     mode = args.get("mode", "search")
     sdir = _sessions_home()
     if not os.path.isdir(sdir):
@@ -911,16 +911,16 @@ def _recall(args: dict, root: str | None = None) -> str:
 
 
 def run_tool(name: str, args: dict, root: str | None = None) -> str | list:
-    """执行工具,任何异常都转成字符串/结构化内容返回给模型(agent 循环不应因工具崩溃)。
+    """Execute a tool; any exception is converted to string/structured content for the model (the agent loop must not crash on tool failure).
 
-    root: 项目根;相对路径在其中解析,None = 进程 cwd(向后兼容)。
+    root: project root; relative paths resolve in it, None = process cwd (backward compatible).
     """
     try:
         if name == "bash":
             if _CUSTOMER_MODE:
                 return "Error: customer mode: bash is disabled ( originals read-only guarantee )"
-            # run_tool 是同步接口,只能在无事件循环的上下文用(agent 内走
-            # _dispatch_tool 的 async 分支,直接 await run_bash)
+            # run_tool is a synchronous interface, usable only in contexts without a running event loop (inside the agent,
+            # the async branch of _dispatch_tool awaits run_bash directly)
             return asyncio.run(run_bash(args["command"], cwd=root))
         if name == "read_file":
             return _read_file(args["path"], args.get("offset", 1), args.get("limit", READ_DEFAULT_LIMIT),

@@ -1,10 +1,10 @@
-"""交付物登记:内容寻址快照 + JSONL 索引。
+"""Deliverable registration: content-addressed snapshots + JSONL index.
 
-设计:
-- 每次登记把文件当前内容复制进 <root>/.tiny-agent/deliverables/blobs/<sha256[:16]>-<basename>;
-  内容寻址 → 同名文件重写产生新版本,旧版本快照内容不变。
-- 元数据追加进 index.jsonl;列表/展示只读索引,不解码文件内容。
-- version = 同一 original_path 之前的登记次数 + 1。
+Design:
+- each registration copies the file's current content into <root>/.tiny-agent/deliverables/blobs/<sha256[:16]>-<basename>;
+  content addressing means rewriting the same-named file produces a new version while old snapshots stay intact.
+- metadata is appended to index.jsonl; listing/display reads only the index, never decodes file content.
+- version = number of prior registrations of the same original_path + 1.
 """
 import hashlib
 import json
@@ -13,8 +13,8 @@ import os
 import time
 
 _SKIP_DIRS = {".git", ".tiny-agent", "node_modules", "__pycache__", ".venv", "venv", ".overflow"}
-_SCAN_MAX_FILES = 20000   # 单次扫描的文件数上限,超限放弃扫尾(个人项目量级远低于此)
-_SCAN_MAX_REGISTER = 50   # 单次 bash 最多自动登记的文件数,防误扫大批量产物时索引爆炸
+_SCAN_MAX_FILES = 20000   # max files per scan; beyond this we give up scanning the tail (personal projects are far below this)
+_SCAN_MAX_REGISTER = 50   # max files auto-registered per bash call, so accidentally sweeping a huge output tree doesn't explode the index
 
 
 def _store(root: str) -> str:
@@ -26,10 +26,10 @@ def _index_path(root: str) -> str:
 
 
 def register(root: str, path: str, source: str, run_id: str | None = None) -> dict:
-    """把 path 当前内容快照进 store 并登记;返回条目 dict。
+    """Snapshot path's current content into the store and register it; returns the entry dict.
 
-    source: 来源工具(write_file/edit_file/bash/manual)。
-    文件不可读时抛 OSError——调用方决定是否降级;登记只针对确定存在的产物。
+    source: originating tool (write_file/edit_file/bash/manual).
+    Raises OSError if the file is unreadable — the caller decides whether to degrade; registration only targets artifacts that definitely exist.
     """
     with open(path, "rb") as f:
         data = f.read()
@@ -66,7 +66,7 @@ def register(root: str, path: str, source: str, run_id: str | None = None) -> di
 
 
 def list_deliverables(root: str) -> list:
-    """只读索引重建交付物列表;索引不存在返回空。坏行跳过但不静默——计入 errors。"""
+    """Rebuild the deliverable list from the read-only index; missing index returns empty. Corrupt lines are skipped but not silent — counted in errors."""
     rows = []
     index = _index_path(root)
     if not os.path.isfile(index):
@@ -84,7 +84,7 @@ def list_deliverables(root: str) -> list:
 
 
 def snapshot_mtimes(root: str) -> dict:
-    """root 下全部文件 path→mtime 快照(bash 前);跳过噪声目录。"""
+    """Snapshot path→mtime for all files under root (before bash); skips noise directories."""
     snap = {}
     seen = 0
     for dirpath, dirnames, filenames in os.walk(root):
@@ -102,9 +102,9 @@ def snapshot_mtimes(root: str) -> dict:
 
 
 def diff_snapshot(root: str, before: dict) -> list:
-    """对比快照:返回新建或 mtime 变大的文件。不靠时间窗——内核 ext4 inode
-    时间戳走粗粒度时钟(timer tick),mtime 可能比真实写入早几 ms,
-    按 mtime >= start 圈定会漏掉脚本刚写出的文件。"""
+    """Diff snapshots: returns files that are new or whose mtime increased. No time windows — the kernel's ext4 inode
+    timestamps run on a coarse clock (timer tick), so mtime can be a few ms earlier than the real write,
+    and bracketing by mtime >= start would miss files the script just wrote."""
     after = snapshot_mtimes(root)
     return [p for p, mt in after.items() if p not in before or mt > before[p]]
 
@@ -112,11 +112,11 @@ def diff_snapshot(root: str, before: dict) -> list:
 
 
 def register_scan(root: str, before: dict, run_id: str | None = None) -> list:
-    """按前后快照 diff 登记 bash 窗口内新建/修改的文件;返回新登记条目。超限截断。"""
+    """Register files created/modified within the bash window per before/after snapshot diff; returns newly registered entries. Truncated at the cap."""
     registered = []
     for path in diff_snapshot(root, before)[:_SCAN_MAX_REGISTER]:
         try:
             registered.append(register(root, path, source="bash", run_id=run_id))
         except OSError:
-            continue  # 扫描到读取之间文件被删,跳过
+            continue  # file deleted between scan and read; skip
     return registered

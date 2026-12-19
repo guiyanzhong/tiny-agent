@@ -1,18 +1,18 @@
-"""Web 对话界面:--web 启动,本机单用户。**一个进程一个会话一个循环**——
-web 只是当前循环的视图;跨会话并行由操作系统承担(再开一个实例),
-不在本进程内做并发路由。
+"""Web chat UI: launched with --web, single local user. **One process, one session, one loop** —
+web is only a view of the current loop; cross-session parallelism is the operating system's job (start another instance),
+not concurrent routing inside this process.
 
-- POST /api/message {text, client_msg_id} 提交;运行中自动转为插话;
-  client_msg_id 幂等——刷新/断线重发不重复处理。
-- POST /api/stop 取消活跃 run。
-- GET  /api/events?since=N SSE 实时事件流;加 stream=false 返回 JSON backlog。
-- GET  /api/state 运行状态(刷新后恢复 UI)。
-- GET  /api/history 当前会话消息(渲染用)。
-- GET  /api/sessions 会话拾取列表(纯磁盘扫描);切换是串行 load,
-  运行中拒绝(409)——先看别处请开另一个实例。
+- POST /api/message {text, client_msg_id} submits; while running it auto-becomes a steering message;
+  client_msg_id is idempotent — refreshes/reconnect resends are not processed twice.
+- POST /api/stop cancels the active run.
+- GET  /api/events?since=N SSE realtime event stream; with stream=false returns JSON backlog.
+- GET  /api/state run state (for restoring the UI after refresh).
+- GET  /api/history current session messages (for rendering).
+- GET  /api/sessions session picker list (pure disk scan); switching is a serial load,
+  rejected while running (409) — to look elsewhere, start another instance.
 
-事件流就是 core 的结构化事件;io.write 的状态/警告行桥接为 log 事件,
-Web UI 不需要终端。
+The event stream is exactly the core's structured events; io.write status/warning lines are bridged as log events —
+the web UI needs no terminal.
 """
 import asyncio
 import json
@@ -24,18 +24,18 @@ import agent
 
 
 class Hub:
-    """事件缓冲区 + 直播分发:backlog 供重连补发,queue 供 SSE 实时推送。"""
+    """Event buffer + live distribution: backlog replays for reconnects, queue feeds SSE realtime pushes."""
 
     def __init__(self, maxlen=2000, seq0=0):
         self.events: list = []
         self.maxlen = maxlen
         self.queues: list[asyncio.Queue] = []
         self._seq = seq0
-        self.persist = None  # fn(seq):seq 游标落盘回调(松耦合:重启后浏览器断点仍有效)
+        self.persist = None  # fn(seq): seq-cursor persistence callback (loose coupling: browser resume point survives restarts)
 
     def __call__(self, evt: dict) -> None:
-        # Hub 级全局单调 seq:Run.emit 的 seq 是 run 内从 1 重计的,而前端把 seq 当
-        # 全局游标(localStorage + since 断点),跨 run 会漏 backlog。这里统一覆盖。
+        # Hub-level globally monotonic seq: Run.emit's seq restarts from 1 per run, but the frontend treats seq as
+        # a global cursor (localStorage + since resume point); across runs backlog would be lost. Overridden uniformly here.
         evt = dict(evt)
         self._seq += 1
         evt["seq"] = self._seq
@@ -61,11 +61,11 @@ class Hub:
 
 
 class WebIO(agent.IO):
-    """Web 场景的 IO:状态行桥接为 log 事件进事件流;插话走队列。"""
+    """IO for the web scenario: status lines bridged as log events into the event stream; steering goes through a queue."""
 
-    # agent.py 每步 LLM 后打印的 ctx 明细行(时间戳/token/占比)——与 usage footer
-    # 信息重复,web 端不再进折叠块;CLI 不受影响。占比信息由 usage 事件的
-    # ctx_budget 在前端 footer 里呈现。
+    # The per-LLM-step ctx detail lines agent.py prints (timestamp/token/share) — redundant with the usage footer,
+    # so they no longer enter the collapse block on web; CLI unaffected. The share is rendered in the frontend footer
+    # from the usage event's ctx_budget.
     _CTX_LINE_RE = re.compile(r"\[\d{2}:\d{2}:\d{2} ctx:")
 
     def __init__(self, session: agent.Session):
@@ -78,10 +78,10 @@ class WebIO(agent.IO):
             run.emit("log", text=text, style=style or "")
 
     def delta(self, text: str, kind: str = "content") -> None:
-        pass  # 文本增量已由 core 的 text_delta/reasoning_delta 事件覆盖
+        pass  # text deltas are already covered by the core's text_delta/reasoning_delta events
 
     def add_steer(self, text: str) -> None:
-        self.session.add_steer(text)  # 插话归属会话,防止跨会话诈尸
+        self.session.add_steer(text)  # steering belongs to the session, preventing cross-session resurrection
 
     def pending_steers(self) -> int:
         return self.session.pending_steers()
@@ -89,16 +89,16 @@ class WebIO(agent.IO):
     def take_steers(self) -> list:
         return self.session.take_steers()
 
-    # Web 端无终端输入;取消由 /api/stop 直接 cancel task
+    # No terminal input on web; cancellation is done by /api/stop cancelling the task directly
     async def read_input(self) -> str:
         return "/exit"
 
 
 def _display_messages(messages: list, root: str = '',
                       usages: dict | None = None, run_usages: dict | None = None) -> list:
-    """渲染用消息摘要:role + 文本 + 图片数 + 工具调用名。
+    """Message digest for rendering: role + text + image count + tool call names.
 
-    usages(单步)/run_usages(轮级汇总)按 msg_index 挂到对应消息,前端渲染 footer。"""
+    usages (per-step) / run_usages (per-round summary) are attached to their message by msg_index; the frontend renders the footer."""
     out = []
     for idx, m in enumerate(messages):
         role = m.get("role")
@@ -113,7 +113,7 @@ def _display_messages(messages: list, root: str = '',
         item = {"role": role, "text": text}
         if images:
             item["images"] = images
-            # 缩略图渲染需要引用路径;内联 data URL(旧日志)不重复编码传输
+            # thumbnail rendering needs reference paths; inline data URLs (legacy logs) are not re-encoded for transport
             paths = []
             if isinstance(content, list):
                 for p in content:
@@ -131,7 +131,7 @@ def _display_messages(messages: list, root: str = '',
             item["tool_calls"] = [(tc.get("function") or {}).get("name", "?") for tc in tcs]
         rc = m.get("reasoning_content")
         if rc:
-            item["reasoning_content"] = rc  # 思考块历史回放
+            item["reasoning_content"] = rc  # thought-block history replay
         if usages and idx in usages:
             item["usage"] = {k: v for k, v in usages[idx].items() if k not in ("type", "msg_index")}
         if run_usages and idx in run_usages:
@@ -149,10 +149,10 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
     from starlette.routing import Route
 
     root = os.path.abspath(root)
-    # ── 松耦合状态:<root>/.tiny-agent/web-state.json 记 seq 游标 + 最后活跃会话;
-    #    浏览器关闭/服务器重启后重开页面自动接上(浏览器只是观看窗口,run 在服务器)。
-    #    这是实例状态不是全局账本:放 root 下,不同目录的实例天然隔离——
-    #    放全局家会导致在别的目录起新实例时接上别的项目的会话,且多实例互写游标 ──
+    # ── loose-coupling state: <root>/.tiny-agent/web-state.json holds the seq cursor + last active session;
+    #    after browser close / server restart, reopening the page reattaches automatically (the browser is only a viewport; the run lives on the server).
+    #    This is instance state, not the global ledger: kept under root so instances in different directories are naturally isolated —
+    #    in the global home a new instance started elsewhere would attach to another project's session, and multiple instances would corrupt each other's cursor ──
     state_path = os.path.join(root, ".tiny-agent", "web-state.json")
 
     def _load_state() -> dict:
@@ -185,7 +185,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
                         session = agent.Session(root=(_meta.get("root") or root) if isinstance(_meta, dict) else root,
                                                 logger=logger)
                         session.messages = list(_msgs)
-                        logger.path = _p  # 吸附原文件续写(与 /api/session/load 同语义)
+                        logger.path = _p  # adopt the original file for appending (same semantics as /api/session/load)
                         session.restore_usage_from_file(_p)
                 except (OSError, ValueError):
                     session = None
@@ -193,14 +193,14 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
         logger = agent.SessionLogger(agent.TINY_AGENT_DIR, enabled=True)
         session = agent.Session(root=root, logger=logger)
         session.messages = [{"role": "system", "content": system_prompt or agent._system_prompt(root)}]
-        # 不在启动时 logger.start:重启/空转不再产空壳文件,首条消息时才落盘(api_message 惰性启动)
+        # no logger.start at startup: restarts/idling no longer produce empty shell files; the file is born at the first message (lazy start in api_message)
     hub = Hub(maxlen=2000, seq0=int(_wstate.get("seq", 0)) + 10000)
     hub.persist = lambda seq: _save_state(seq=seq)
     state = {
-        "session": session,   # 当前唯一会话;切换 = 整体替换(串行,运行中由 API 层 409 拒绝)
+        "session": session,   # the one current session; switching = wholesale replacement (serial, rejected with 409 at the API layer while running)
         "io": WebIO(session),
-        "task": None,         # 当前 run 的 asyncio.Task
-        "seen_ids": {},       # client_msg_id → True;幂等去重,上限裁断
+        "task": None,         # asyncio.Task of the current run
+        "seen_ids": {},       # client_msg_id → True; idempotent dedup, evicted at cap
     }
     session.subscribers.append(hub)
 
@@ -210,14 +210,14 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
 
     def _swap_session(messages: list, adopt_path: str | None = None,
                       root_override: str | None = None) -> agent.Session:
-        """串行切换会话:新建(或吸附 adopt_path)并整体替换当前会话。
-        调用方须保证无活跃 run——旧会话若有残留 run,其事件会混进新会话视图。"""
+        """Serial session switch: create new (or adopt adopt_path) and replace the current session wholesale.
+        The caller must guarantee no active run — a leftover run in the old session would leak its events into the new session view."""
         logger = agent.SessionLogger(agent.TINY_AGENT_DIR, enabled=True)
         ns = agent.Session(root=root_override or root, logger=logger)
         ns.messages = list(messages)
         if adopt_path:
             logger.path = adopt_path
-            ns.restore_usage_from_file(adopt_path)  # 加载历史会话:轮级累计+末步快照从文件恢复
+            ns.restore_usage_from_file(adopt_path)  # loading a historical session: per-round totals + last-step snapshot restored from file
         else:
             sys0 = (messages[0].get("content") if messages else "") or agent._system_prompt(ns.root)
             logger.start(sys0, root=ns.root)
@@ -264,28 +264,28 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
                     state["seen_ids"].pop(k, None)
         attachments = payload.get("attachments") or []
         if attachments:
-            # 附加进文本:_build_user_message 的既有管线会提取图片路径、
-            # 内容寻址存进 attachments 并生成 image_ref;非图片作路径引用
-            # 用绝对路径:extract_image_paths 要 os.path.exists 核实;
-            # 相对路径相对的是进程 cwd 不是项目 root,会静默漏图
+            # appended into the text: the existing _build_user_message pipeline extracts image paths,
+            # stores them content-addressed into attachments and generates image_ref; non-images become path references
+            # absolute paths are used: extract_image_paths verifies with os.path.exists;
+            # relative paths resolve against process cwd, not project root, and would silently drop images
             text = text + "\n" + "\n".join(
                 os.path.join(cur.root, str(p)) if not os.path.isabs(str(p)) else str(p)
                 for p in attachments)
         if _busy():
-            # 运行中:注入为插话,与 CLI 语义一致;不打断当前工具批次
+            # while running: injected as a steering message, same semantics as CLI; does not interrupt the current tool batch
             state["io"].add_steer(text)
             return JSONResponse({"accepted": True, "steered": True})
 
         logger = cur.logger
         if logger is not None and logger.path is None:
-            logger.start(cur.messages[0]["content"], root=cur.root)  # 惰性落盘:首条消息才建文件
+            logger.start(cur.messages[0]["content"], root=cur.root)  # lazy persistence: file is born only at the first message
 
         async def _run():
             try:
                 await agent.run_turn(client, None, text, io=state["io"], session=cur)
             except asyncio.CancelledError:
-                pass  # run_end(interrupted) 已由 run_turn 收尾发出
-            except Exception as e:  # noqa: BLE001 —— 收尾异常不能让 task 静默消失
+                pass  # run_end(interrupted) is already emitted by run_turn's teardown
+            except Exception as e:  # noqa: BLE001 — teardown exceptions must not let the task vanish silently
                 if cur.run:
                     cur.run.emit("log", text=f"[run error: {type(e).__name__}: {e}]", style="err")
             finally:
@@ -306,7 +306,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
             return JSONResponse({"events": hub.since(since)})
 
         async def gen():
-            # 先发 backlog,再实时推送;重连用 since 衔接,不重复不丢
+            # send backlog first, then push live; reconnects stitch with since — no duplicates, no loss
             for evt in hub.since(since):
                 yield f"data: {json.dumps(evt, ensure_ascii=False)}\n\n"
             q = hub.subscribe()
@@ -325,7 +325,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
 
     async def api_history(request):
         s = state["session"]
-        # usage(单步)/run_usage(轮级)从 session 文件读,按 msg_index 挂回消息
+        # usage (per-step)/run_usage (per-round) read back from the session file, attached to messages by msg_index
         if s.logger.path:
             usages, run_usages = agent.SessionLogger.load_usages(s.logger.path)
         else:
@@ -333,8 +333,8 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
         return JSONResponse({"messages": _display_messages(s.messages, s.root, usages, run_usages)})
 
     async def api_session_new(request):
-        """新会话:重置为纯 system;body.root 指定工作目录(缺省=server root)。
-        运行中拒绝——并行是操作系统的职责:再开一个实例。"""
+        """New session: reset to pure system; body.root specifies the working directory (default = server root).
+        Rejected while running — parallelism is the operating system's job: start another instance."""
         try:
             payload = await request.json()
         except json.JSONDecodeError:
@@ -352,8 +352,8 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
         return JSONResponse({"ok": True, "name": name})
 
     async def api_session_load(request):
-        """加载历史会话:SessionLogger.load 恢复消息列表;仅接受 sessions 目录下的 .jsonl 文件名。
-        运行中拒绝(409)——切换是串行替换,不是观看窗口移动。"""
+        """Load a historical session: SessionLogger.load restores the message list; only .jsonl filenames under the sessions directory accepted.
+        Rejected while running (409) — switching is serial replacement, not moving a viewing window."""
         if _busy():
             return JSONResponse({"error": "run active — stop it first, or open another instance for parallel work"},
                                 status_code=409)
@@ -371,7 +371,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
             msgs = [{"role": "system", "content": agent._system_prompt()}] + list(msgs)
         ns = _swap_session(msgs, adopt_path=path)
         if isinstance(_meta, dict) and _meta.get("root"):
-            ns.root = os.path.abspath(_meta["root"])  # 会话自带工作目录,恢复之
+            ns.root = os.path.abspath(_meta["root"])  # the session carries its working directory; restore it
         return JSONResponse({"ok": True, "messages": len(ns.messages), "name": name})
 
     async def api_sessions(request):
@@ -386,8 +386,8 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
                     continue
                 p = os.path.join(directory, name)
                 if agent.SessionLogger._scan(p)[1] == "empty" and name != cur_name:
-                    continue  # 空壳碎片不进列表;当前活跃会话不是碎片——哪怕还空着也是用户正在看的现场
-                try:  # meta.root 供拾取提示(会话各带工作目录)
+                    continue  # empty-shell fragments don't enter the list; the current active session is not a fragment — even empty, it's the scene the user is looking at
+                try:  # meta.root feeds the picker hint (each session carries its working directory)
                     with open(p, encoding="utf-8") as f:
                         m = json.loads(f.readline())
                     sroot = m.get("root") or None
@@ -402,10 +402,10 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
         return JSONResponse({"sessions": items[:50]})
 
     async def api_upload(request):
-        """base64 上传(粘图/拖放):存进 attachments(内容寻址),返回 root 相对路径。
+        """base64 upload (paste/drag-drop): stored content-addressed into attachments, returns root-relative path.
 
-        上限 10MB;坏 base64 拒绝。免 multipart 依赖——本机单用户,
-        base64 的 33% 膨胀无关紧要。
+        10MB cap; bad base64 rejected. No multipart dependency — single local user,
+        base64's 33% inflation is irrelevant.
         """
         import base64
         import binascii
@@ -442,7 +442,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
         })
 
     def _resolve_in_root(rel: str, base: str | None = None):
-        """把 base 相对路径解析为绝对路径;越出 base 返回 None。base 缺省=server root。"""
+        """Resolve a base-relative path to absolute; escaping base returns None. base defaults to server root."""
         base = os.path.realpath(base or root)
         full = os.path.realpath(os.path.join(base, rel))
         if full != base and not full.startswith(base + os.sep):
@@ -450,7 +450,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
         return full
 
     async def api_file(request):
-        """服务 root 内文件(预览/下载);路径穿越拒绝。"""
+        """Serve files inside root (preview/download); path traversal rejected."""
         from starlette.responses import FileResponse
         rel = request.query_params.get("path", "")
         if not rel or os.path.isabs(rel):
@@ -467,7 +467,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
         return JSONResponse({"deliverables": dv.list_deliverables(root)})
 
     async def api_deliverable_file(request):
-        """下载交付物快照:ref 是 index 里的 store 相对路径;附件名用原文件名。"""
+        """Download a deliverable snapshot: ref is the store-relative path in the index; attachment name uses the original filename."""
         from starlette.responses import FileResponse
         rel = request.query_params.get("ref", "")
         if not rel or os.path.isabs(rel):
@@ -475,7 +475,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
         full = _resolve_in_root(rel)
         if full is None or not os.path.isfile(full):
             return JSONResponse({"error": "not found"}, status_code=404)
-        # blob 文件名是 <sha>-<原名>;下载名剥掉 sha 前缀
+        # blob filename is <sha>-<original>; strip the sha prefix for the download name
         base = os.path.basename(full)
         download_name = base[17:] if len(base) > 17 and base[16] == "-" else base
         import mimetypes
@@ -489,7 +489,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
                     ".json": "application/json", ".md": "text/plain; charset=utf-8"}
 
     async def api_asset(request):
-        """本地 vendor 资产(仅 web_assets/ 目录,防路径穿越);前端检测到 $/mermaid 才动态加载。"""
+        """Local vendor assets (web_assets/ only, traversal-proofed); the frontend loads them on demand when it detects $/mermaid."""
         rel = request.path_params.get("path", "")
         base = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web_assets")
         full = os.path.abspath(os.path.normpath(os.path.join(base, rel)))
@@ -559,7 +559,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 
   #app { display: flex; height: 100vh; }
 
-  /* ── 左侧栏:固定展开,可折叠(localStorage),窄屏浮层 ── */
+  /* ── left sidebar: expanded by default, collapsible (localStorage), overlay on narrow screens ── */
   #sidebar { width: 248px; flex-shrink: 0; display: flex; flex-direction: column;
              background: var(--surface); border-right: 1px solid var(--border);
              transition: width .18s ease, opacity .18s ease; overflow: hidden; }
@@ -574,7 +574,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   #sesslist .sess:hover { background: var(--surface-hover); }
   #sesslist .sess.active { background: var(--surface-hover); font-weight: 600; }
   #sesslist .empty { color: var(--dim); font-size: 12px; padding: 8px 10px; }
-  /* ── New chat 目录选择:会话出生即绑定 root,出生时在此选定 ── */
+  /* ── New chat directory picker: a session is bound to its root at birth, chosen here ── */
   #ncpanel { display: none; margin-top: 8px; border: 1px solid var(--border); border-radius: 10px;
              padding: 6px; background: var(--surface); }
   #ncpanel.open { display: block; }
@@ -590,11 +590,11 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   #ncgo { border: none; background: var(--accent); color: #fff; border-radius: 7px; width: 26px; cursor: pointer; }
   #ncerr { color: #dc2626; font-size: 11px; padding: 2px 4px 0; display: none; }
 
-  /* ── 主列 ── */
+  /* ── main column ── */
   #main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   #topbar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; flex-shrink: 0; }
   #topbar .brand { font-weight: 600; font-size: 14px; }
-  /* root 徽章:会话绑定的工作目录常显——防"以为在改 A 实际在 B"的肉眼护栏 */
+  /* root badge: the session-bound working directory always visible — an eyeball guard against "editing B while thinking it's A" */
   #rootbadge { color: var(--dim); font: 12px ui-monospace, Menlo, Consolas, monospace;
                max-width: 320px; white-space: nowrap; overflow: hidden; cursor: default; }
   #topbar .spacer { flex: 1; }
@@ -605,12 +605,12 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   #chatscroll { flex: 1; overflow-y: auto; }
   #chat { max-width: 820px; width: 100%; margin: 0 auto; padding: 8px 16px 16px; }
 
-  /* ── 消息 ── */
+  /* ── messages ── */
   .row-user { display: flex; justify-content: flex-end; margin: 10px 0; }
   .bubble { background: var(--userbg); border-radius: var(--radius); padding: 8px 13px;
             max-width: 78%; white-space: pre-wrap; word-break: break-word; }
   .bubble .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-  /* 缩略图双向封顶:只限高的话横条截图会按比例放大宽度冲出视口 */
+  /* thumbnails capped in both dimensions: height-only capping would scale wide screenshots out of the viewport */
   .bubble .thumbs img { max-width: 100%; max-height: 96px; width: auto; height: auto; border-radius: 8px; cursor: zoom-in; display: block; }
   .msg-assistant { margin: 12px 0 4px; }
   .msg-assistant .md { word-break: break-word; overflow-wrap: anywhere; }
@@ -639,7 +639,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
            margin: 6px 0 2px; user-select: none; }
   .mfoot .model { color: var(--accent); font-weight: 600; }
 
-  /* ── 执行过程折叠块(DeepSeek 思考块交互) ── */
+  /* ── execution-process collapse block (DeepSeek thought-block interaction) ── */
   .proc { margin: 10px 0; border: 1px solid var(--border); border-radius: 10px;
           background: var(--surface); overflow: hidden; }
   .proc-head { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
@@ -654,14 +654,14 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   .proc-body { display: none; padding: 2px 12px 8px; }
   .proc.open .proc-body { display: block; }
   .proc-body .dimline { margin: 2px 0; }
-  /* 思考块变体:reasoning 流式暗字,内部限高滚动贴尾 */
+  /* thought-block variant: streaming dim reasoning text, internally height-capped scroll pinning to tail */
   .proc.think .proc-body { color: var(--dim); font-style: italic; max-height: 160px; overflow-y: auto; }
   .proc.think .proc-head { font-style: italic; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .md .mmd { margin: 8px 0; overflow-x: auto; }
   .md .mmd svg { max-width: 100%; }
 
-  /* ── 底部:状态 + 待发附件 + composer ── */
+  /* ── bottom: status + pending attachments + composer ── */
   #composershell { flex-shrink: 0; padding: 0 16px 14px; }
   #composerwrap { max-width: 820px; margin: 0 auto; width: 100%; }
   #status { font-size: 12px; color: var(--dim); min-height: 18px; padding: 0 4px 4px; }
@@ -683,7 +683,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   #stop { display: none; border: 1px solid #dc2626; background: #dc2626; color: #fff;
           width: 34px; height: 34px; border-radius: 10px; cursor: pointer; font-size: 13px; flex-shrink: 0; }
   #stop:hover { background: #b91c1c; }
-  /* ctx 圆环:输入框旁常驻水位仪表(Devin 式);数值细节 hover 看,footer 管每轮账单 */
+  /* ctx ring: persistent water-level gauge next to the input box (Devin-style); numeric details on hover, footer carries per-round billing */
   #ctxring { position: relative; width: 18px; height: 18px; margin: 0 2px; flex: none; align-self: center; opacity: .85; }
   #ctxring:hover { opacity: 1; }
   #ctxring svg { width: 100%; height: 100%; transform: rotate(-90deg); display: block; }
@@ -698,7 +698,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   #ctxring:hover .ctstip { display: block; }
   .ctstip .cold { color: #d99a3d; margin-top: 3px; }
 
-  /* ── lightbox / 拖放遮罩 ── */
+  /* ── lightbox / drag-drop overlay ── */
   #lightbox { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.78); z-index: 50;
               cursor: zoom-out; align-items: center; justify-content: center; }
   #lightbox.open { display: flex; }
@@ -761,32 +761,32 @@ const app = document.getElementById('app');
 const lightbox = document.getElementById('lightbox');
 let lastSeq = parseInt(localStorage.getItem('tiny-agent-last-seq') || '0');
 let currentAssistant = null;   // {md, buf, timer}
-let lastRunWrap = null;        // 本轮最后一个正文消息块:run_end 的轮级 footer 挂这里
+let lastRunWrap = null;        // last body message block of this round: run_end's per-round footer attaches here
 let pendingAttachments = [];   // {path, name, mime}
 let runTimer = null;
-let runActive = false;         // 本页视角的运行态(驱动单按钮状态机:有文字=发送,无文字+运行=停止)
+let runActive = false;         // run state from this page's view (drives the single-button state machine: text=send, no text+running=stop)
 function updateActionButtons() {
   const hasText = input.value.trim().length > 0;
   sendBtn.style.display = (hasText || !runActive) ? 'inline-block' : 'none';
   stopBtn.style.display = (!hasText && runActive) ? 'inline-block' : 'none';
 }
-let activeSession = null;      // 当前加载的 session 文件名(列表高亮用)
+let activeSession = null;      // currently loaded session filename (for list highlighting)
 
 function esc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
-let stickBottom = true;   // 吸底守卫:用户向上滚离底部就停止自动吸底,滚回底部附近恢复
+let stickBottom = true;   // stick-to-bottom guard: scrolling up away from bottom stops auto-stick, scrolling back near bottom resumes
 chatscroll.addEventListener('scroll', () => {
   stickBottom = chatscroll.scrollHeight - chatscroll.scrollTop - chatscroll.clientHeight < 120;
 });
 function scrollDown(force) {
-  if (!force && !stickBottom) return;   // 强拽会掩盖用户正在看的内容(流式期间滚不上去的元凶)
+  if (!force && !stickBottom) return;   // force-dragging would hide what the user is reading (the culprit behind unscrollable streaming)
   chatscroll.scrollTop = chatscroll.scrollHeight;
 }
 
-/* ── 轻量 Markdown 渲染器:escape-first;覆盖 fenced code/行内码/标题/列表/引用/
-      表格/hr/链接(仅 http(s) 与根相对)/粗体/斜体;单换行→<br>。
-      流式、run_end 终渲染、历史渲染三处共用,保证一致;不可识别的行原样进段落。 ── */
+/* ── lightweight Markdown renderer: escape-first; covers fenced code/inline code/headings/lists/quotes/
+      tables/hr/links (http(s) and root-relative only)/bold/italic; single newline→<br>.
+      shared by streaming, run_end final rendering and history rendering for consistency; unrecognized lines go into paragraphs as-is. ── */
 function renderMD(src) {
   if (!src) return '';
   let t = esc(src);
@@ -841,9 +841,9 @@ function renderMD(src) {
   return out.join('').replace(/\u0000(\d+)\u0000/g, (m, n) => stash[+n]);
 }
 
-/* ── 富渲染:KaTeX 公式 + mermaid 图。三条纪律(docs/web-ui-redesign.md):
-      本地 vendor 按需加载(检测到才拉)/完成后才渲染(finalize 与历史)/失败降级原文本。
-      单 $ 行内定界:中文财务文本裸 $ 罕见,接受残余误伤风险(定稿讨论结论)。 ── */
+/* ── rich rendering: KaTeX math + mermaid diagrams. Three disciplines:
+      vendored locally, loaded on demand (fetched only when detected) / rendered only when complete (finalize and history) / degrade to plain text on failure.
+      single-$ inline delimiters: bare $ is rare in Chinese financial text; residual false-positive risk accepted (finalized discussion). ── */
 const assetCache = {};
 function loadAsset(url, kind) {
   if (assetCache[url]) return assetCache[url];
@@ -898,7 +898,7 @@ function renderRich(el) {
           ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'],
           throwOnError: false,
         });
-      } catch (err) { /* 降级:保持原文本 */ }
+      } catch (err) { /* degrade: keep original text */ }
     }).catch(() => {});
   }
   if (codes.length) {
@@ -913,7 +913,7 @@ function renderRich(el) {
         pre.replaceWith(holder);
         window.mermaid.render('mmd-' + Date.now() + '-' + i, code).then(out => {
           holder.innerHTML = out.svg;
-        }).catch(() => { holder.replaceWith(pre); });   // 语法错:降级回代码块
+        }).catch(() => { holder.replaceWith(pre); });   // syntax error: degrade back to code block
       });
     }).catch(() => {});
   }
@@ -932,7 +932,7 @@ function rerenderMermaidTheme() {
   });
 }
 
-/* ── 消息 DOM ── */
+/* ── message DOM ── */
 function addUserMsg(text, imgPaths) {
   const row = document.createElement('div');
   row.className = 'row-user';
@@ -962,8 +962,8 @@ function addDimLine(text) {
   return d;
 }
 
-/* ── 执行过程折叠块:运行中展开(spinner+当前工具+灰字明细),结束折叠为
-      "执行过程(N 步 · Xs)",点击头部切换;plan/todo 事件渲染为清单口子。 ── */
+/* ── execution-process collapse block: expanded while running (spinner + current tool + dim detail lines), collapsed at end to
+      "Steps (N · Xs)", click header to toggle; plan/todo events render as a checklist slot. ── */
 let procBlock = null;   // {root, label, body, lines, t0}
 function ensureProc() {
   if (procBlock) return procBlock;
@@ -995,9 +995,9 @@ function procLine(text) {
 }
 function procTool(name) {
   const p = ensureProc();
-  p.tools++;   // 步数口径=工具调用数,与历史恢复(histCloseProc p.tools)一致
+  p.tools++;   // step count = tool call count, consistent with history restoration (histCloseProc p.tools)
   p.label.textContent = 'Running ' + name + '…';
-  // 不再自加 '→ name' 行:agent 的 log 事件已带 '→ name 摘要',避免重复
+  // no longer adding its own '→ name' line: the agent's log events already carry '→ name summary', avoiding duplication
 }
 function closeProc() {
   if (!procBlock) return;
@@ -1005,17 +1005,17 @@ function closeProc() {
   procBlock = null;
   p.root.classList.remove('run');
   const dur = Math.floor((Date.now() - p.t0) / 1000);
-  // 步数只数工具调用;纯灰字无工具的块(未来 plan/todo)退化为「N 条」
+  // steps count only tool calls; blocks with dim text but no tools (future plan/todo) degrade to "N items"
   p.label.textContent = 'Execution (' + (p.tools > 0 ? p.tools + (p.tools === 1 ? ' tool call' : ' tool calls') : p.lines + ' lines') + (dur >= 1 ? ' · ' + dur + 's' : '') + ')';
   p.root.classList.remove('open');
   scrollDown();
 }
 
-/* ── 思考块:reasoning_delta 流式暗字(DeepSeek 式);每轮一块,段间分隔线;
-      正文/工具开始时收起成「Thought · N segments · Xs」,可点开回看 ── */
+/* ── thought block: streaming dim reasoning_delta text (DeepSeek-style); one block per round, dividers between segments;
+      collapses to "Thought · N segments · Xs" when body text/tools start, clickable to review ── */
 let thinkBlock = null;   // {root, label, body, buf, timer, t0}
 function ensureThink() {
-  if (thinkBlock) return thinkBlock;   // 同一段思考的后续 delta:续用
+  if (thinkBlock) return thinkBlock;   // subsequent deltas of the same thought segment: reuse the block
   if (currentAssistant) finalizeAssistant();
   if (procBlock) closeProc();
   const root = document.createElement('div');
@@ -1054,13 +1054,13 @@ function closeThink() {
   t.root.classList.remove('run', 'open');
   const secs = Math.max(1, Math.round((Date.now() - t.t0) / 1000));
   t.label.textContent = 'Thought · ' + secs + 's';
-  thinkBlock = null;   // 下一段思考在当前位置新开一块,保证时序正确
+  thinkBlock = null;   // the next thought segment opens a new block at the current position, keeping temporal order correct
   scrollDown();
 }
 function ensureAssistant() {
   if (currentAssistant) return currentAssistant;
-  if (thinkBlock) closeThink();   // 正文开始:思考块收起
-  if (procBlock) closeProc();   // 工具后又有正文:折叠过程块,正文另起一段
+  if (thinkBlock) closeThink();   // body text begins: collapse the thought block
+  if (procBlock) closeProc();   // body text after tools: collapse the process block, body starts a fresh segment
   const wrap = document.createElement('div');
   wrap.className = 'msg-assistant';
   const md = document.createElement('div');
@@ -1088,8 +1088,8 @@ function finalizeAssistant() {
   scrollDown();
 }
 
-/* ── usage footer:签名行(模型 · 时间戳 · 时长)。
-      token 明细全部进圆环 tooltip(三作用域)与 session 文件,历史流保持干净。 ── */
+/* ── usage footer: signature line (model · timestamp · duration).
+      all token details go into the ring tooltip (three scopes) and the session file, keeping the history stream clean. ── */
 function fmtTok(n) {
   n = Number(n) || 0;
   if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
@@ -1115,7 +1115,7 @@ function makeUsageEl(u) {
   return d;
 }
 function attachUsage(u) {
-  // 轮级 footer:挂本轮最后正文块尾;无正文(纯工具/中断)落独立灰行
+  // per-round footer: attaches to the tail of the round's last body block; without body text (pure tools/interruption) it lands as a standalone dim line
   (lastRunWrap || chat).appendChild(makeUsageEl(u));
   scrollDown();
 }
@@ -1126,10 +1126,10 @@ function openLightbox(src) {
 lightbox.onclick = () => { lightbox.classList.remove('open'); lightbox.querySelector('img').removeAttribute('src'); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape') lightbox.classList.remove('open'); });
 
-/* ── 历史恢复(刷新后):消息 + usage footer + 执行过程折叠块都从 session
-      文件重建——assistant.tool_calls/tool 结果消息一直在落盘,之前只是没渲染。 ── */
+/* ── history restoration (after refresh): messages + usage footer + execution-process collapse blocks are all rebuilt from the session
+      file — assistant.tool_calls/tool result messages were always persisted, just not rendered before. ── */
 let histProc = null;   // {root, label, body, tools: 0}
-let pendingRunFoot = null;   // 轮级 footer 延迟到折叠块关闭后落位(块尾顺序与实时一致)
+let pendingRunFoot = null;   // per-round footer deferred until the collapse block closes (block-tail order matches realtime)
 function histEnsureProc() {
   if (histProc) return histProc;
   const root = document.createElement('div');
@@ -1155,12 +1155,12 @@ function histProcLine(text) {
   scrollDown();
 }
 function histCloseProc() {
-  // pending 的轮级 footer:块关闭即落位(上一轮的 footer 在下一轮内容之前)
+  // pending per-round footer: lands as soon as the block closes (the previous round's footer comes before the next round's content)
   if (pendingRunFoot) { chat.appendChild(makeUsageEl(pendingRunFoot)); pendingRunFoot = null; }
   if (!histProc) return;
   const p = histProc;
   histProc = null;
-  if (!p.tools) { p.root.remove(); return; }   // 只有灰字没有工具:不值得折叠
+  if (!p.tools) { p.root.remove(); return; }   // dim text without tools: not worth collapsing
   p.label.textContent = 'Execution (' + p.tools + (p.tools === 1 ? ' tool call' : ' tool calls') + ')';
   scrollDown();
 }
@@ -1172,7 +1172,7 @@ async function loadHistory() {
   lastRunWrap = null;
   histProc = null;
   pendingRunFoot = null;
-  // 新格式会话有 run_usage(轮级);旧格式只有单步 usage,回退为旧渲染
+  // new-format sessions have run_usage (per-round); old format has only per-step usage, falling back to old rendering
   const hasRuns = (data.messages || []).some(m => m.run_usage);
   for (const m of data.messages || []) {
     if (m.role === 'user') {
@@ -1181,9 +1181,9 @@ async function loadHistory() {
     } else if (m.role === 'assistant') {
       const tcs = m.tool_calls || [];
       let foot = m.run_usage || (!hasRuns ? m.usage : null);
-      if (foot && foot.steps !== undefined && !(Number(foot.steps) > 0)) foot = null;   // 0 步轮不出
+      if (foot && foot.steps !== undefined && !(Number(foot.steps) > 0)) foot = null;   // zero-step rounds render nothing
       if (m.reasoning_content) {
-        // 持久化的思考内容:折叠块回放(默认收起)
+        // persisted thought content: replayed in a collapse block (collapsed by default)
         histCloseProc();
         const root = document.createElement('div');
         root.className = 'proc think';
@@ -1206,24 +1206,24 @@ async function loadHistory() {
         lastRunWrap = wrap;
       }
       if (tcs.length) {
-        // 纯 tool_call 步:旧格式单步 usage 独立灰行放块前;新格式轮级 footer 延迟到块尾
+        // pure tool_call steps: old-format per-step usage goes as a standalone dim line before the block; new-format per-round footer defers to the block tail
         if (!m.text && foot && !m.run_usage) chat.appendChild(makeUsageEl(foot));
         if (!m.text && m.run_usage) pendingRunFoot = m.run_usage;
         const p = histEnsureProc();
         for (const tc of tcs) { histProcLine('→ ' + tc); p.tools++; }
       }
     } else if (m.role === 'tool') {
-      if (m.run_usage) pendingRunFoot = m.run_usage;   // 中断在工具结果后的轮
+      if (m.run_usage) pendingRunFoot = m.run_usage;   // rounds interrupted after tool results
       if (histProc) histProcLine('· ' + (m.text || '').slice(0, 200));
       else addDimLine('· ' + (m.text || '').slice(0, 200));
     }
   }
   histCloseProc();
   document.querySelectorAll('#chat .msg-assistant .md').forEach(renderRich);
-  scrollDown(true);   // 换会话/刷新重建后强制回到底部
+  scrollDown(true);   // force back to bottom after session switch / refresh rebuild
 }
 
-/* ── 侧栏会话列表 ── */
+/* ── sidebar session list ── */
 let lastSessionItems = [];
 async function loadSessions() {
   const r = await fetch('/api/sessions');
@@ -1252,10 +1252,10 @@ async function loadSession(name) {
   }
 }
 
-/* ── 事件流 ── */
+/* ── event stream ── */
 function handleEvent(e) {
   if (e.seq != null) {
-    if (e.type === 'session_reset') lastSeq = e.seq;       // 基线标记:只从此处继续
+    if (e.type === 'session_reset') lastSeq = e.seq;       // baseline marker: continue only from here
     else lastSeq = Math.max(lastSeq, e.seq);
     localStorage.setItem('tiny-agent-last-seq', String(lastSeq));
   }
@@ -1266,7 +1266,7 @@ function handleEvent(e) {
     thinkBlock = null;
     loadHistory();
     loadSessions();
-    refreshState();   // 换会话后水位变了,圆环即时校正
+    refreshState();   // water level changed after session switch; recalibrate the ring immediately
   } else if (e.type === 'text_delta') {
     onTextDelta(e.text || '');
   } else if (e.type === 'reasoning_delta') {
@@ -1278,7 +1278,7 @@ function handleEvent(e) {
   } else if (e.type === 'log') {
     procLine(e.text || '');
   } else if (e.type === 'plan' || e.type === 'todos') {
-    // plan/todo 口子:事件流未来携带计划时渲染成清单;无此事件时块内退化为灰字
+    // plan/todo slot: renders as a checklist when future event streams carry plans; degrades to dim text otherwise
     for (const it of (e.items || e.steps || [])) {
       const st = it.status || it.state || '';
       const mark = st === 'done' || st === 'completed' ? '✓' : (st === 'doing' || st === 'in_progress' ? '…' : '○');
@@ -1287,7 +1287,7 @@ function handleEvent(e) {
   } else if (e.type === 'run_start') {
     finalizeAssistant();
     closeProc();
-    thinkBlock = null;   // 新一轮:思考块另起
+    thinkBlock = null;   // new round: thought block starts fresh
     lastRunWrap = null;
     runActive = true;
     updateActionButtons();
@@ -1302,11 +1302,11 @@ function handleEvent(e) {
     closeThink();
     runActive = false;
     updateActionButtons();
-    // 轮级汇总 footer;0 步(未产生响应即停止)不出
+    // per-round summary footer; zero steps (stopped before any response) renders nothing
     if (e.usage && (e.usage.steps === undefined || Number(e.usage.steps) > 0)) attachUsage(e.usage);
     if (runTimer) { clearInterval(runTimer); runTimer = null; }
     refreshState();
-    loadSessions();   // 首轮对话落账后:当前会话从空壳变真身,列表 preview 出现
+    loadSessions();   // after the first round persists: the current session turns from empty shell to real entry, its preview appears in the list
   }
 }
 function connectEvents() {
@@ -1315,7 +1315,7 @@ function connectEvents() {
   es.onerror = () => { es.close(); setTimeout(connectEvents, 1500); };
 }
 
-/* ── 状态 ── */
+/* ── state ── */
 async function refreshState() {
   const r = await fetch('/api/state');
   const s = await r.json();
@@ -1333,18 +1333,18 @@ async function refreshState() {
   sendBtn.title = runActive ? 'Steer' : 'Send';
   updateActionButtons();
   if (!runActive && !runTimer) statusEl.textContent = '';
-  // 松耦合:页面重载落在活跃 run 中段 → 用服务器时间戳恢复 Running 计时
+  // loose coupling: page reload lands mid-run → restore the Running timer from the server timestamp
   if (runActive && s.run_ts && !runTimer) {
     const t0 = s.run_ts * 1000;
     statusEl.textContent = 'Running… ' + Math.floor((Date.now() - t0) / 1000) + 's';
     runTimer = setInterval(() => { statusEl.textContent = 'Running… ' + Math.floor((Date.now() - t0) / 1000) + 's'; }, 1000);
   }
-  // 侧栏高亮跟随后端真实活跃会话(服务器重启自动接上的场景)
+  // sidebar highlight follows the backend's real active session (the server-restart auto-reattach scenario)
   if (s.session_file && s.session_file !== activeSession) {
     activeSession = s.session_file;
     loadSessions();
   }
-  // ctx 圆环:常驻水位仪表;tooltip = 三作用域读数台(现场/轮/会话),签名行不再带 token
+  // ctx ring: persistent water-level gauge; tooltip = three-scope readings (live/round/session), signature line no longer carries tokens
   const st = s.status || {};
   const used = Number(st.prompt_tokens) || 0;
   const bud = Number(s.ctx_budget) || 0;
@@ -1364,7 +1364,7 @@ async function refreshState() {
   document.getElementById('ctstip').innerHTML = rows.join('');
 }
 
-/* ── 上传:粘贴 / 拖放 ── */
+/* ── upload: paste / drag-drop ── */
 async function uploadB64(name, b64) {
   const r = await fetch('/api/upload', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1421,7 +1421,7 @@ document.body.ondrop = async e => {
   for (const file of e.dataTransfer.files) await uploadB64(file.name, await readAsB64(file));
 };
 
-/* ── 发送 / 停止 ── */
+/* ── send / stop ── */
 async function send() {
   const text = input.value.trim();
   if (!text && !pendingAttachments.length) return;
@@ -1444,8 +1444,8 @@ async function send() {
 }
 sendBtn.onclick = send;
 stopBtn.onclick = async () => { await fetch('/api/stop', { method: 'POST' }); refreshState(); };
-  // Enter 发送,Shift+Enter 换行,Ctrl/Cmd+Enter 保留(肌肉记忆兼容);
-  // isComposing 守卫:中文输入法选词回车是确认候选词,不能当成发送
+  // Enter sends, Shift+Enter newline, Ctrl/Cmd+Enter preserved (muscle-memory compatibility);
+  // isComposing guard: Enter while picking candidates in a CJK input method confirms the candidate, must not send
   input.onkeydown = e => {
     if (e.key !== 'Enter' || e.shiftKey) return;
     if (e.isComposing || e.keyCode === 229) return;
@@ -1455,13 +1455,13 @@ stopBtn.onclick = async () => { await fetch('/api/stop', { method: 'POST' }); re
 function autogrow() { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; }
 input.addEventListener('input', () => { autogrow(); updateActionButtons(); });
 
-/* ── 顶栏:侧栏折叠 / 新会话 / 主题 ── */
+/* ── topbar: sidebar collapse / new session / theme ── */
 document.getElementById('toggleside').onclick = () => {
   app.classList.toggle('side-collapsed');
   localStorage.setItem('tiny-agent-side', app.classList.contains('side-collapsed') ? '1' : '');
 };
-/* ── New chat 目录选择:会话出生即永久绑定 root,出生时在此选定。
-      常用目录从历史会话的 meta.root 去重(最近在前);自由输入由服务端校验。 ── */
+/* ── New chat directory picker: a session is permanently bound to its root at birth, chosen here.
+      frequent directories are deduplicated from historical sessions' meta.root (most recent first); free input validated server-side. ── */
 const ncpanel = document.getElementById('ncpanel');
 const ncdirs = document.getElementById('ncdirs');
 const ncinput = document.getElementById('ncinput');
@@ -1490,7 +1490,7 @@ async function createSession(root) {
 function fillNcDirs() {
   const seen = new Set();
   const roots = [];
-  for (const s of lastSessionItems) {   // 列表已按时间倒序,去重即最近优先
+  for (const s of lastSessionItems) {   // the list is already time-descending, so dedup naturally yields most-recent-first
     if (s.root && !seen.has(s.root)) { seen.add(s.root); roots.push(s.root); }
   }
   ncdirs.innerHTML = '';
@@ -1515,7 +1515,7 @@ function fillNcDirs() {
   }
 }
 document.getElementById('newchat').onclick = async () => {
-  if (!ncpanel.classList.contains('open')) await loadSessions();   // 保证 root 清单新鲜
+  if (!ncpanel.classList.contains('open')) await loadSessions();   // keep the root list fresh
   fillNcDirs();
   ncpanel.classList.toggle('open');
 };
@@ -1549,7 +1549,7 @@ connectEvents();
 
 
 def main(argv=None) -> None:
-    """`python agent.py --web` 或 `python web.py` 的入口:本机单用户,指定项目。"""
+    """Entry point for `python agent.py --web` or `python web.py`: single local user, designated project."""
     import argparse
     from openai import AsyncOpenAI
 
@@ -1566,7 +1566,7 @@ def main(argv=None) -> None:
         os.makedirs(os.path.join(os.path.abspath(args.root), "output"), exist_ok=True)
 
     api_key = agent._env("TINY_AGENT_API_KEY", "none")
-    # 与 CLI 一致的能力注入(多模态/web 搜索);缺这一步工具层按未配置行为
+    # capability injection consistent with CLI (multimodal/web search); without this step the tool layer behaves unconfigured
     import tools
     tools.configure(
         multimodal=agent.MULTIMODAL,

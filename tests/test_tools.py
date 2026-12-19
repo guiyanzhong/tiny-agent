@@ -1,4 +1,4 @@
-"""tools.py 纯函数测试：文件工具、bash、截断、图片路径、dispatch、tools spec。"""
+"""tools.py pure-function tests: file tools, bash, truncation, image paths, dispatch, tools spec."""
 import asyncio
 import io
 import json
@@ -13,7 +13,7 @@ import tools
 
 
 def _bash_sync(command: str) -> str:
-    """同步上下文里跑 async run_bash(测试/外部同步调用方用)。"""
+    """Run async run_bash in a synchronous context (for tests/external synchronous callers)."""
     return asyncio.run(tools.run_bash(command))
 
 
@@ -141,8 +141,8 @@ def test_bash_echo_and_exit_code():
 
 
 def test_bash_stdin_closed_no_hang():
-    """stdin=DEVNULL:需要交互输入的命令立即返回,不静默挂死。"""
-    assert _bash_sync("cat") == "(no output)"  # 若无 DEVNULL,cat 会一直等输入
+    """stdin=DEVNULL: commands needing interactive input return immediately instead of silently hanging."""
+    assert _bash_sync("cat") == "(no output)"  # without DEVNULL, cat would wait for input forever
 
 
 def test_bash_timeout(monkeypatch):
@@ -151,7 +151,7 @@ def test_bash_timeout(monkeypatch):
 
 
 def test_bash_cancel_kills_process():
-    """task.cancel() → 运行中的 bash 被杀,CancelledError 向上传播。"""
+    """task.cancel() → running bash is killed, CancelledError propagates upward."""
     async def go():
         task = asyncio.create_task(tools.run_bash("sleep 30"))
         await asyncio.sleep(0.2)
@@ -159,7 +159,7 @@ def test_bash_cancel_kills_process():
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert time.monotonic() - t0 < 5  # 没有傻等 30s
+        assert time.monotonic() - t0 < 5  # no dumb 30s wait
 
     asyncio.run(go())
 
@@ -207,7 +207,7 @@ def test_truncate_bash_overflow(tmp_path):
     big = "\n".join(f"l{i}" for i in range(5000))
     out = tools.cap_output(big, tools.BASH_MAX_CHARS, "bash")
     assert "output truncated" in out
-    assert "l0" in out and "l4999" in out  # head + tail 保留
+    assert "l0" in out and "l4999" in out  # head + tail preserved
     assert len(out) <= tools.BASH_MAX_CHARS
     saved = [f for f in os.listdir(tools.OVERFLOW_DIR) if f.startswith("bash-")]
     assert len(saved) == 1
@@ -224,13 +224,13 @@ def test_cleanup_outputs(tmp_path):
     os.utime(old_f, (_t.time() - 30 * 86400, _t.time() - 30 * 86400))
     assert tools.cleanup_outputs(keep_days=7) == 1
     assert os.path.isfile(new_f) and not os.path.isfile(old_f)
-    assert tools.cleanup_outputs(keep_days=0) == 0  # 0 = 不清理
+    assert tools.cleanup_outputs(keep_days=0) == 0  # 0 = no cleanup
 
 
 def test_truncate_bash_parallel_unique_filenames():
     big = "x\n" * 5000
     tools.cap_output(big, tools.BASH_MAX_CHARS, "bash")
-    tools.cap_output(big, tools.BASH_MAX_CHARS, "bash")  # 同一毫秒内两次调用不能撞名
+    tools.cap_output(big, tools.BASH_MAX_CHARS, "bash")  # two calls within the same millisecond must not collide on filename
     saved = [f for f in os.listdir(tools.OVERFLOW_DIR) if f.startswith("bash-")]
     assert len(saved) == 2
 
@@ -240,7 +240,7 @@ def test_truncate_bash_parallel_unique_filenames():
 
 def test_extract_image_paths(tmp_path):
     img = tmp_path / "shot.png"
-    img.write_bytes(b"\x89PNG")  # 只需存在,不验内容
+    img.write_bytes(b"\x89PNG")  # only existence matters, content not validated
     found = tools.extract_image_paths(f"看图 {img} 和 ./missing.png")
     assert (str(img), str(img)) in found
     assert all("missing" not in p for _, p in found)
@@ -283,11 +283,11 @@ def test_extract_readable_text():
 
 
 def test_web_fetch_large_page_overflow(tmp_path, monkeypatch):
-    """大页面:先全量抽取再截断,完整文本落盘可翻页——不丢后半截。"""
+    """Large pages: extract fully then truncate, full text spilled to disk pageable — the tail isn't lost."""
     import io
     import urllib.request
 
-    # 构造 ~100KB HTML,关键值放在末尾(旧实现只读 24KB 会丢)
+    # build ~100KB HTML with the key value at the very end (the old implementation read only 24KB and lost it)
     body = "<p>filler content </p>" * 5000 + "<p>sha256: deadbeefcafe</p>"
     raw = ("<html><head><title>Big</title></head><body>" + body + "</body></html>").encode()
 
@@ -301,12 +301,12 @@ def test_web_fetch_large_page_overflow(tmp_path, monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=30: FakeResp())
     out = tools._web_fetch("https://x.test/big")
-    assert "full text saved to" in out          # 截断且给落盘路径
-    assert "<img" not in out and "<p>" not in out  # 抽取干净,无残留 tag
+    assert "full text saved to" in out          # truncated with spill path given
+    assert "<img" not in out and "<p>" not in out  # cleanly extracted, no residual tags
     saved = [f for f in os.listdir(tools.OVERFLOW_DIR) if f.startswith("web-")]
     assert len(saved) == 1
     full = open(os.path.join(tools.OVERFLOW_DIR, saved[0])).read()
-    assert "deadbeefcafe" in full               # 页尾精确值仍在落盘文本里
+    assert "deadbeefcafe" in full               # the exact value at page tail survives in the spilled text
 
 
 def test_run_tool_dispatch_errors():
@@ -317,21 +317,21 @@ def test_run_tool_dispatch_errors():
 
 
 def test_cap_output_single_long_line_within_budget():
-    """2 万字符单行:截断结果不超过配置上限,首尾不重叠,原文可完整取回。"""
+    """20k-char single line: truncated result within the configured cap, head/tail don't overlap, original fully retrievable."""
     before = set(os.listdir(tools.OVERFLOW_DIR)) if os.path.isdir(tools.OVERFLOW_DIR) else set()
-    big = "x" * 20_000  # 单行
+    big = "x" * 20_000  # single line
     out = tools.cap_output(big, tools.BASH_MAX_CHARS, "bash")
     assert len(out) <= tools.BASH_MAX_CHARS
-    # 首尾不重叠:20k 的 'x' 不可区分,用唯一标记测
+    # head/tail overlap: 20k of 'x' is indistinguishable, so use unique markers
     marked = "HEAD" + "m" * 19_992 + "TAIL"
     out2 = tools.cap_output(marked, tools.BASH_MAX_CHARS, "bash")
     assert len(out2) <= tools.BASH_MAX_CHARS
     assert "HEAD" in out2 and "TAIL" in out2
-    assert out2.count("m" * 5000) <= 1  # 中段只出现一次:没有重复
+    assert out2.count("m" * 5000) <= 1  # the middle appears only once: no duplication
     new_files = [f for f in set(os.listdir(tools.OVERFLOW_DIR)) - before]
     assert new_files
     contents = [open(os.path.join(tools.OVERFLOW_DIR, f)).read() for f in new_files]
-    assert marked in contents  # 文件名序列号不零填充,不能按字典序取最后一个
+    assert marked in contents  # filename sequence isn't zero-padded, can't pick the last by lexicographic order
 
 
 def test_cap_output_short_text_unchanged():
@@ -339,7 +339,7 @@ def test_cap_output_short_text_unchanged():
 
 
 def test_cap_output_notice_and_path_count_toward_budget():
-    """提示与路径也计入硬预算:无论路径多长,结果都不超限。"""
+    """Notice and path count toward the hard budget: no matter how long the path, the result never exceeds the cap."""
     big = "y" * 50_000
     out = tools.cap_output(big, tools.BASH_MAX_CHARS, "bash")
     assert len(out) <= tools.BASH_MAX_CHARS
@@ -347,7 +347,7 @@ def test_cap_output_notice_and_path_count_toward_budget():
 
 
 def test_run_bash_streaming_memory_bounded():
-    """大输出流式落盘:峰值内存与输出体积脱钩,结果在硬预算内,原文完整。"""
+    """Large output streams to disk: peak memory decoupled from output size, result within hard budget, original complete."""
     import tracemalloc
 
     async def go(n):
@@ -361,8 +361,8 @@ def test_run_bash_streaming_memory_bounded():
         _cur, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
         peaks[n] = peak
-    assert len(out) <= tools.BASH_MAX_CHARS + 100  # 结果严格有界(含后缀小余量)
-    # 输出放大 10 倍,峰值不涨:有界(常量是 asyncio 管道开销,与体积脱钩)
+    assert len(out) <= tools.BASH_MAX_CHARS + 100  # result strictly bounded (small margin for the suffix)
+    # output amplified 10×, peak doesn't grow: bounded (the constant is asyncio pipe overhead, decoupled from size)
     assert peaks[5_000_000] < 1_000_000
     assert peaks[5_000_000] < peaks[500_000] * 2
     saved = sorted(f for f in set(os.listdir(tools.OVERFLOW_DIR)) - before if f.startswith("bash-"))
@@ -372,7 +372,7 @@ def test_run_bash_streaming_memory_bounded():
 
 
 def test_run_bash_partial_output_on_timeout_also_spilled():
-    """超时路径同样走有界截断:部分输出保留在 overflow 文件。"""
+    """Timeout path is also boundedly truncated: partial output preserved in the overflow file."""
     before = set(os.listdir(tools.OVERFLOW_DIR)) if os.path.isdir(tools.OVERFLOW_DIR) else set()
     monkeypatch_timeout = tools.BASH_TIMEOUT
     try:
@@ -389,14 +389,14 @@ def test_run_bash_partial_output_on_timeout_also_spilled():
 
 
 def test_read_file_char_range():
-    """长单行按字符区间取回:line 模式只能截断,char_offset/char_limit 可取任意段。"""
-    line = "".join(f"{i:05d}" for i in range(6000))  # 30k 字符,位置编码唯一
+    """Long single lines retrievable by character range: line mode can only truncate, char_offset/char_limit can slice any segment."""
+    line = "".join(f"{i:05d}" for i in range(6000))  # 30k chars, position-encoded unique
     open("one-line.txt", "w").write(line)
     out = tools._read_file("one-line.txt", char_offset=10_001, char_limit=100)
     assert "[chars 10001–10100 of 30000]" in out
     assert line[10_000:10_100] in out
     assert "continue with char_offset=10101" in out
-    # 行模式默认截断在 300 字符,取不回中段
+    # line mode truncates at 300 chars by default, can't retrieve the middle
     out_lines = tools._read_file("one-line.txt")
     assert "[truncated]" in out_lines
     assert line[10_000:10_010] not in out_lines
@@ -406,11 +406,11 @@ def test_read_file_char_range_tail():
     open("t.txt", "w").write("abcdef")
     out = tools._read_file("t.txt", char_offset=4, char_limit=10)
     assert "def" in out
-    assert "continue with char_offset" not in out  # 已到末尾
+    assert "continue with char_offset" not in out  # already at the end
 
 
 def test_web_fetch_input_byte_cap_is_disclosed(monkeypatch):
-    """原始字节撞到抓取上限时必须声明并非完整页面。"""
+    """When raw bytes hit the fetch cap, the page must be declared incomplete."""
     import urllib.request
 
     raw = ("<html><body><p>" + "filler " * tools._WEB_RAW_BYTES_CAP + "</p></body></html>").encode()
@@ -430,7 +430,7 @@ def test_web_fetch_input_byte_cap_is_disclosed(monkeypatch):
 
 
 def test_file_tools_resolve_against_explicit_root(tmp_path):
-    """显式 root 下,相对路径解析到 root,不切进程 cwd。"""
+    """With explicit root, relative paths resolve into root without changing process cwd."""
     proj = tmp_path / "proj"
     proj.mkdir()
     (proj / "x.txt").write_text("rooted")
@@ -439,7 +439,7 @@ def test_file_tools_resolve_against_explicit_root(tmp_path):
     r = tools.run_tool("write_file", {"path": "sub/new.txt", "content": "abc"}, root=str(proj))
     assert r.startswith("Wrote ")
     assert (proj / "sub" / "new.txt").read_text() == "abc"
-    # 进程 cwd 不变
+    # process cwd unchanged
     assert not os.path.exists("sub/new.txt")
 
 
@@ -453,7 +453,7 @@ def test_bash_runs_in_root_cwd(tmp_path):
 
 
 def test_bash_default_cwd_unchanged():
-    """不传 cwd 时保持进程 cwd(向后兼容)。"""
+    """Without cwd, process cwd is kept (backward compatible)."""
     open("local-marker.txt", "w").write("x")
     out = asyncio.run(tools.run_bash("cat local-marker.txt"))
     assert "x" in out
@@ -471,7 +471,7 @@ def test_overflow_written_under_root(tmp_path):
 
 
 def test_path_escape_outside_root_allowed_but_explicit(tmp_path):
-    """绝对路径不受 root 限制(个人工具,不假装沙箱)。"""
+    """Absolute paths are not confined by root (personal tool, not a pretend sandbox)."""
     outside = tmp_path / "outside.txt"
     outside.write_text("out")
     proj = tmp_path / "proj"

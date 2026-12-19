@@ -1,4 +1,4 @@
-"""agent.py 纯函数测试：并行分类、bash 黑名单、压力阈值、skill 扫描、SessionLogger。"""
+"""agent.py pure-function tests: parallel classification, bash blocklist, pressure thresholds, skill scanning, SessionLogger."""
 import asyncio
 import json
 import os
@@ -16,7 +16,7 @@ def _tmp_cwd(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
 
-# ---------- bash 写操作黑名单 ----------
+# ---------- bash write-operation blocklist ----------
 
 @pytest.mark.parametrize("command,may_write", [
     ("ls -la", False),
@@ -24,23 +24,23 @@ def _tmp_cwd(tmp_path, monkeypatch):
     ("pytest tests -q 2>/dev/null | tail", False),
     ("grep -rn foo . | head", False),
     ("cat a.txt 2>&1 | wc -l", False),
-    ("cat out.txt > copy.txt", True),          # 重定向写
+    ("cat out.txt > copy.txt", True),          # redirection write
     ("echo hi >> log.txt", True),
     ("rm -rf tmp/", True),
     ("sed -i s/a/b/ f.txt", True),
-    ("sed -n '1,5p' f.txt", False),            # sed 不带 -i 是读
+    ("sed -n '1,5p' f.txt", False),            # sed without -i is a read
     ("git add .", True),
     ("git diff HEAD~1", False),
     ("pip install x", True),
-    ("docker ps", True),                       # 保守:docker 子命令复杂,一律串行
+    ("docker ps", True),                       # conservative: docker subcommands are complex, always serial
     ("mkdir -p out", True),
-    ("python3 -c 'print(1+1)'", False),        # read_only 承诺由模型负责,黑名单只兜底
+    ("python3 -c 'print(1+1)'", False),        # read_only promises are the model's responsibility; the blocklist is only a backstop
 ])
 def test_bash_may_write(command, may_write):
     assert agent._bash_may_write(command) == may_write
 
 
-# ---------- 并行安全分类 ----------
+# ---------- parallel-safety classification ----------
 
 @pytest.mark.parametrize("name,args,want", [
     ("bash", {"command": "ls", "read_only": True}, True),
@@ -59,7 +59,7 @@ def test_tool_call_parallel_safe(name, args, want):
     assert agent._tool_call_parallel_safe(name, args) == want
 
 
-# ---------- _run_tool_calls 批处理 ----------
+# ---------- _run_tool_calls batching ----------
 
 
 def _tc(call_id, name, arguments):
@@ -80,7 +80,7 @@ def test_run_tool_calls_parallel_order_and_speed(tmp_path):
     assert [r["tool_call_id"] for r in results] == ["c0", "c1", "c2"]
     assert "aaa" in results[0]["content"] and "bbb" in results[1]["content"]
     assert results[2]["content"].strip() == "z"
-    assert dt < 1.5  # 串行不会比 sleep 短,此处主要验证顺序与结构
+    assert dt < 1.5  # serial can't be shorter than the sleep; this mainly verifies order and structure
 
 
 def test_run_tool_calls_bad_json_falls_back_serial():
@@ -89,7 +89,7 @@ def test_run_tool_calls_bad_json_falls_back_serial():
     results = []
     asyncio.run(agent._run_tool_calls(None, tcs, Counter(), results.append))
     assert "not valid JSON" in results[0]["content"]
-    assert results[1]["content"].startswith("Error:")  # 串行路径,文件不存在
+    assert results[1]["content"].startswith("Error:")  # serial path, file doesn't exist
 
 
 def test_run_tool_calls_mixed_batch_serial():
@@ -108,7 +108,7 @@ def test_run_tool_calls_runaway(monkeypatch):
 
 
 def test_run_tool_calls_interrupt_keeps_protocol(tmp_path, monkeypatch):
-    """Ctrl+C 中途打断:所有 tool_call_id 仍各得一条 tool 消息,不悬空。"""
+    """Ctrl+C mid-flight interruption: every tool_call_id still gets a tool message, none dangling."""
     (tmp_path / "a.txt").write_text("aaa")
     state = {"n": 0}
 
@@ -132,7 +132,7 @@ def test_run_tool_calls_interrupt_keeps_protocol(tmp_path, monkeypatch):
 
 
 def test_run_tool_calls_interrupt_during_parse(monkeypatch):
-    """中断打在解析阶段也要补齐所有 tc。"""
+    """Interruption landing in the parse phase must also backfill every tc."""
     async def raising_dispatch(c, n, a, io=None, session=None):
         raise KeyboardInterrupt
 
@@ -144,7 +144,7 @@ def test_run_tool_calls_interrupt_during_parse(monkeypatch):
     assert [r["tool_call_id"] for r in results] == ["c0", "c1"]
 
 
-# ---------- 压力阈值 / extra_body ----------
+# ---------- pressure thresholds / extra_body ----------
 
 
 def test_adaptive_pressure_ratio():
@@ -179,7 +179,7 @@ def test_scan_skills_dir(tmp_path):
     _mk_skill(root, "b-skill", "|\n  multi-line\n  description text")
     os.makedirs(os.path.join(root, "no-frontmatter"))
     open(os.path.join(root, "no-frontmatter", "SKILL.md"), "w").write("# no frontmatter\n")
-    os.makedirs(os.path.join(root, "empty-dir"))  # 无 SKILL.md
+    os.makedirs(os.path.join(root, "empty-dir"))  # no SKILL.md
     found = agent._scan_skills_dir(root)
     assert found["a-skill"][1] == "does A"
     assert "multi-line" in found["b-skill"][1]
@@ -308,17 +308,17 @@ def test_session_cleanup(tmp_path):
     log = agent.SessionLogger(dir_a)
     log.start("sys")
     log.message({"role": "user", "content": "有内容"})
-    # 手动制造一个空壳 session(无真实用户消息 → preview 为空)
+    # manually create an empty-shell session (no real user message → empty preview)
     empty = agent.SessionLogger(dir_b)
     empty.start("sys")
-    # 把空壳挪到有内容 session 的目录,cleanup 只扫一个目录
+    # move the shell into the directory of the session with content; cleanup scans one directory
     import shutil
     shutil.move(empty.path, os.path.join(dir_a, "sessions", os.path.basename(empty.path)))
-    # 把两个文件都改"旧"
+    # age both files
     moved_empty = os.path.join(dir_a, "sessions", os.path.basename(empty.path))
     for p in (log.path, moved_empty):
         os.utime(p, (time.time() - 100 * 86400, time.time() - 100 * 86400))
-    # 有内容的 120 天内保留(100 天 < 120),空壳 7 天外删除(100 天 > 7)
+    # content-ful session kept within 120 days (100 < 120), shell deleted beyond 7 days (100 > 7)
     removed, _freed = agent.SessionLogger.cleanup(dir_a, keep_days=120, keep_empty_days=7)
     assert removed == 1
     assert os.path.isfile(log.path)
@@ -331,11 +331,11 @@ def test_session_logger_disabled(tmp_path):
     assert log.path is None
 
 
-# ---------- B6 配置:模板遮蔽与 /new 重建提示 ----------
+# ---------- B6 config: template shadowing and /new prompt rebuild ----------
 
 
 def test_agents_md_starter_does_not_shadow_root():
-    """.tiny-agent 里自动生成的 starter 模板不得遮住后来新增的根 AGENTS.md。"""
+    """The auto-generated starter template in .tiny-agent must not shadow a root AGENTS.md added later."""
     os.makedirs(".tiny-agent", exist_ok=True)
     with open(".tiny-agent/AGENTS.md", "w") as f:
         f.write(agent._AGENTS_STARTER)
@@ -347,7 +347,7 @@ def test_agents_md_starter_does_not_shadow_root():
 
 
 def test_agents_md_real_user_content_shadows_root():
-    """.tiny-agent/AGENTS.md 有真实内容时按优先级遮蔽根文件。"""
+    """When .tiny-agent/AGENTS.md has real content it shadows the root file by priority."""
     os.makedirs(".tiny-agent", exist_ok=True)
     with open(".tiny-agent/AGENTS.md", "w") as f:
         f.write("覆盖级约定")
@@ -359,7 +359,7 @@ def test_agents_md_real_user_content_shadows_root():
 
 
 def test_agents_md_only_starter_not_loaded():
-    """只有 starter 模板时不进 prompt(省 token)。"""
+    """With only the starter template, nothing enters the prompt (saves tokens)."""
     os.makedirs(".tiny-agent", exist_ok=True)
     with open(".tiny-agent/AGENTS.md", "w") as f:
         f.write(agent._AGENTS_STARTER)

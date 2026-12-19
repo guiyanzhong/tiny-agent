@@ -1,11 +1,11 @@
-"""system prompt:根据模型 context budget 动态生成。"""
+"""system prompt: generated dynamically from the model's context budget."""
 
-_SMALL_CTX_THRESHOLD = 65536   # < 64K 视为小上下文
-_LARGE_CTX_THRESHOLD = 262144  # >= 256K 才算大上下文
+_SMALL_CTX_THRESHOLD = 65536   # < 64K counts as small context
+_LARGE_CTX_THRESHOLD = 262144  # >= 256K counts as large context
 
 
 def make_system_prompt(ctx_budget: int = 49152, multimodal: bool = False) -> str:
-    """生成 system prompt,ctx_budget 来自 llama-server 探测或用户配置。"""
+    """Build the system prompt; ctx_budget comes from llama-server probing or user config."""
     ctx = max(ctx_budget, 1)
     if ctx < _SMALL_CTX_THRESHOLD:
         ctx_hint = (

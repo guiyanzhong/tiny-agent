@@ -1,4 +1,4 @@
-"""recall 工具:全局会话记忆(list/search/read 三模式)。"""
+"""recall tool: global session memory (list/search/read, three modes)."""
 
 import os
 
@@ -7,7 +7,7 @@ import tools
 
 
 def _mk_session(root: str, ask: str, reply: str) -> str:
-    """造一个真实落盘的会话,返回文件名。"""
+    """Create a real persisted session, return its filename."""
     logger = agent.SessionLogger(agent.TINY_AGENT_DIR, enabled=True)
     logger.start("sys", root=root)
     logger.message({"role": "user", "content": ask})
@@ -38,7 +38,7 @@ def test_recall_read_digest_excludes_other_sessions(tmp_path):
     out = tools.run_tool("recall", {"mode": "read", "name": name_a})
     assert "USER: how did we fix the footer bug" in out
     assert "ASSISTANT: we made it per-round" in out
-    assert "青椒炒鸡蛋" not in out  # 只读指定会话
+    assert "青椒炒鸡蛋" not in out  # read-only on the specified session
 
 
 def test_recall_read_digest_includes_tool_calls_when_present(tmp_path):
