@@ -22,7 +22,7 @@ Environment variables:
   TINY_AGENT_SHOW_REASONING whether to display the model's reasoning, default 1
   TINY_AGENT_SESSION_AUTOSAVE whether to autosave sessions to .tiny-agent/sessions/*.jsonl, default 1
   TINY_AGENT_SESSION_KEEP_DAYS delete sessions with real conversation older than N days at startup, default 90; 0=no cleanup
-  TINY_AGENT_SESSION_KEEP_EMPTY_DAYS delete empty-shell sessions (no real user messages) older than N days at startup, default 7; 0=no cleanup
+  TINY_AGENT_SESSION_KEEP_EMPTY_DAYS delete empty sessions (no real user messages) older than N days at startup, default 7; 0=no cleanup
   Resume: /resume lists the latest 10; /resume N picks by number; /resume <path|filename fragment> specifies one.
         After resuming, the original jsonl file is appended to.
   TINY_AGENT_MAX_ITERS hard iteration cap per user message (backstop), default 200
@@ -289,7 +289,7 @@ class SessionLogger:
 
     @staticmethod
     def _scan(path: str, max_len: int = 70) -> tuple[str, str]:
-        """Return (topic, real/empty/unknown). unknown is not treated as an empty shell for cleanup."""
+        """Return (topic, real/empty/unknown). unknown is not treated as an empty session for cleanup."""
         saw_valid = False
         damaged = False
         try:
@@ -338,9 +338,9 @@ class SessionLogger:
     @staticmethod
     def cleanup(directory: str, keep_days: int, keep_empty_days: int,
                 preserve: str | None = None) -> tuple[int, int]:
-        """Tiered deletion of expired sessions: real conversations by keep_days, empty shells by keep_empty_days.
+        """Tiered deletion of expired sessions: real conversations by keep_days, empty sessions by keep_empty_days.
 
-        unknown (corrupt/unreadable/structure undetermined) is always kept, never auto-treated as shell.
+        unknown (corrupt/unreadable/structure undetermined) is always kept, never auto-treated as empty.
         Returns (deleted count, bytes freed).
         """
         sess_dir = os.path.join(directory, "sessions")
@@ -381,7 +381,7 @@ class SessionLogger:
 
     @staticmethod
     def list_sessions(directory: str) -> list[str]:
-        """List session files by mtime descending; empty shells excluded, unknown kept visible."""
+        """List session files by mtime descending; empty sessions excluded, unknown kept visible."""
         sess_dir = os.path.join(directory, "sessions")
         if not os.path.isdir(sess_dir):
             return []

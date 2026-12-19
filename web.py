@@ -193,7 +193,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
         logger = agent.SessionLogger(agent.TINY_AGENT_DIR, enabled=True)
         session = agent.Session(root=root, logger=logger)
         session.messages = [{"role": "system", "content": system_prompt or agent._system_prompt(root)}]
-        # no logger.start at startup: restarts/idling no longer produce empty shell files; the file is born at the first message (lazy start in api_message)
+        # no logger.start at startup: restarts/idling no longer produce empty session files; the file is born at the first message (lazy start in api_message)
     hub = Hub(maxlen=2000, seq0=int(_wstate.get("seq", 0)) + 10000)
     hub.persist = lambda seq: _save_state(seq=seq)
     state = {
@@ -386,7 +386,7 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
                     continue
                 p = os.path.join(directory, name)
                 if agent.SessionLogger._scan(p)[1] == "empty" and name != cur_name:
-                    continue  # empty-shell fragments don't enter the list; the current active session is not a fragment — even empty, it's the scene the user is looking at
+                    continue  # empty-session fragments don't enter the list; the current active session is not a fragment — even empty, it's the scene the user is looking at
                 try:  # meta.root feeds the picker hint (each session carries its working directory)
                     with open(p, encoding="utf-8") as f:
                         m = json.loads(f.readline())
@@ -1306,7 +1306,7 @@ function handleEvent(e) {
     if (e.usage && (e.usage.steps === undefined || Number(e.usage.steps) > 0)) attachUsage(e.usage);
     if (runTimer) { clearInterval(runTimer); runTimer = null; }
     refreshState();
-    loadSessions();   // after the first round persists: the current session turns from empty shell to real entry, its preview appears in the list
+    loadSessions();   // after the first round persists: the current session turns from empty session to real entry, its preview appears in the list
   }
 }
 function connectEvents() {

@@ -431,7 +431,7 @@ def test_session_new_and_load(tmp_path):
 
         r = tc.post("/api/session/new")
         assert r.status_code == 200 and r.json()["ok"] and r.json()["name"]
-        # empty-shell fragments don't enter the list; but the current active session is in it even when empty — it's the scene the user is looking at
+        # empty-session fragments don't enter the list; but the current active session is in it even when empty — it's the scene the user is looking at
         assert sess_count() == before + 1
         assert (pathlib.Path(agent.TINY_AGENT_DIR) / "sessions" / r.json()["name"]).exists()
         assert tc.get("/api/history").json()["messages"] == []
@@ -453,7 +453,7 @@ def _seed_session_file(home: str, root: str, name: str = "session-20261218-22000
 
 
 def test_current_session_in_list_despite_empty(tmp_path):
-    """A freshly created session, though empty (no user messages), must appear in the list — shell filtering targets fragments;
+    """A freshly created session, though empty (no user messages), must appear in the list — the empty-session filter targets fragments;
     the current active session is the scene the user is looking at, not a fragment."""
     client = SimpleNamespace(chat=SimpleNamespace(completions=_WSFakeCompletions([])))
     app = web.create_app(root=str(tmp_path), client=client, system_prompt="sys")

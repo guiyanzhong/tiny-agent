@@ -308,17 +308,17 @@ def test_session_cleanup(tmp_path):
     log = agent.SessionLogger(dir_a)
     log.start("sys")
     log.message({"role": "user", "content": "有内容"})
-    # manually create an empty-shell session (no real user message → empty preview)
+    # manually create an empty session (no real user message → empty preview)
     empty = agent.SessionLogger(dir_b)
     empty.start("sys")
-    # move the shell into the directory of the session with content; cleanup scans one directory
+    # move the empty session into the directory of the session with content; cleanup scans one directory
     import shutil
     shutil.move(empty.path, os.path.join(dir_a, "sessions", os.path.basename(empty.path)))
     # age both files
     moved_empty = os.path.join(dir_a, "sessions", os.path.basename(empty.path))
     for p in (log.path, moved_empty):
         os.utime(p, (time.time() - 100 * 86400, time.time() - 100 * 86400))
-    # content-ful session kept within 120 days (100 < 120), shell deleted beyond 7 days (100 > 7)
+    # content-ful session kept within 120 days (100 < 120), the empty one deleted beyond 7 days (100 > 7)
     removed, _freed = agent.SessionLogger.cleanup(dir_a, keep_days=120, keep_empty_days=7)
     assert removed == 1
     assert os.path.isfile(log.path)
