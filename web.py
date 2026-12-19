@@ -752,6 +752,8 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 const chat = document.getElementById('chat');
 const chatscroll = document.getElementById('chatscroll');
 const input = document.getElementById('input');
+const PH_IDLE = input.placeholder;  // capture the static HTML placeholder once; running state swaps in PH_GUIDE
+const PH_GUIDE = 'Type to guide \u2014 your message joins at the next step\u2026';
 const sendBtn = document.getElementById('send');
 const stopBtn = document.getElementById('stop');
 const statusEl = document.getElementById('status');
@@ -1330,7 +1332,8 @@ async function refreshState() {
     badge.title = s.root;
   }
   runActive = s.running;
-  sendBtn.title = runActive ? 'Steer' : 'Send';
+  sendBtn.title = runActive ? 'Guide' : 'Send';
+  input.placeholder = runActive ? PH_GUIDE : PH_IDLE;
   updateActionButtons();
   if (!runActive && !runTimer) statusEl.textContent = '';
   // loose coupling: page reload lands mid-run → restore the Running timer from the server timestamp
