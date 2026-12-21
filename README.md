@@ -1,12 +1,15 @@
 # tiny-agent
 
-A tiny, local-first agent harness built for small models and limited hardware.
+A tiny, local-first agent harness designed for tight context budgets — friendly to small models, frugal on any model.
 
 Most coding agents are designed around assumptions that don't hold for local models:
 the model is very smart, the context is very large, prefill is fast, and cloud compute
 is always available. tiny-agent is built for the opposite situation — a small model
-(8B–35B) on a single consumer GPU, with a 32K–64K context window and slow prefill —
-and it turns those constraints into design principles:
+(8B–35B) on a single consumer GPU, with a 32K–64K context window and slow prefill.
+Small models are simply the hardest case of a universal condition — context is
+finite and prefill is never free — so the same discipline keeps paying off on
+larger models: less waiting, less cost, less context rot.
+The constraints become design principles:
 
 | Principle | Why |
 |---|---|
