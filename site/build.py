@@ -1,0 +1,46 @@
+"""Render markdown docs into docs/*.html using the site template.
+A maintainer tool, not a build chain: run it when docs change, commit the output.
+Usage: python3 site/build.py   (needs: pip install markdown)
+"""
+import html
+import pathlib
+
+import markdown as mdlib
+
+SITE = pathlib.Path(__file__).parent
+ROOT = SITE.parent
+
+TEMPLATE = """<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} — tiny-agent docs</title>
+<link rel="stylesheet" href="../style.css">
+</head><body class="docpage">
+<nav class="topnav"><a href="../index.html" class="brand">tiny-agent</a>
+<span class="navlinks"><a href="../index.html">home</a><a href="index.html">docs</a>
+<a href="https://github.com/guiyanzhong/tiny-agent">github</a></span></nav>
+<main class="doc">{body}</main>
+<footer>tiny-agent — a tiny local-first agent harness · Apache-2.0 licensed</footer>
+</body></html>"""
+
+SOURCES = [
+    ("README.md", "quickstart.html", "Quickstart"),
+    ("AGENTS.md", "development.html", "Development guide"),
+]
+
+def main():
+    links = []
+    for src, out, title in SOURCES:
+        text = (ROOT / src).read_text(encoding="utf-8")
+        body = mdlib.markdown(text, extensions=["fenced_code", "tables"])
+        (SITE / "docs" / out).write_text(
+            TEMPLATE.format(title=html.escape(title), body=body), encoding="utf-8")
+        links.append(f'<li><a href="{out}">{html.escape(title)}</a></li>')
+        print(f"rendered {out}")
+    idx = TEMPLATE.format(title="index",
+        body=f"<h1>Documentation</h1><ul>{''.join(links)}</ul>")
+    (SITE / "docs" / "index.html").write_text(idx, encoding="utf-8")
+    print("rendered index.html")
+
+if __name__ == "__main__":
+    main()

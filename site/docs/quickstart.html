@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quickstart — tiny-agent docs</title>
+<link rel="stylesheet" href="../style.css">
+</head><body class="docpage">
+<nav class="topnav"><a href="../index.html" class="brand">tiny-agent</a>
+<span class="navlinks"><a href="../index.html">home</a><a href="index.html">docs</a>
+<a href="https://github.com/guiyanzhong/tiny-agent">github</a></span></nav>
+<main class="doc"><h1>tiny-agent</h1>
+<p>A tiny, local-first agent harness designed for tight context budgets — friendly to small models, frugal on any model.</p>
+<p>Most coding agents are designed around assumptions that don't hold for local models:
+the model is very smart, the context is very large, prefill is fast, and cloud compute
+is always available. tiny-agent is built for the opposite situation — a small model
+(8B–35B) on a single consumer GPU, with a 32K–64K context window and slow prefill.
+Small models are simply the hardest case of a universal condition — context is
+finite and prefill is never free — so the same discipline keeps paying off on
+larger models: less waiting, less cost, less context rot.
+The constraints become design principles:</p>
+<table>
+<thead>
+<tr>
+<th>Principle</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Append-only conversation</strong></td>
+<td>History is never rewritten, so llama.cpp's prefix cache only re-prefills the delta each turn</td>
+</tr>
+<tr>
+<td><strong>Aggressive tool-output truncation</strong></td>
+<td>At local prefill speeds every 1K tokens of tool output is seconds of waiting; overflow is spilled to disk and pageable</td>
+</tr>
+<tr>
+<td><strong>Files as memory</strong></td>
+<td>PLAN.md / NOTES.md carry state across sessions instead of relying on a huge context window</td>
+</tr>
+<tr>
+<td><strong>One process, one session, one loop</strong></td>
+<td>Parallelism is the operating system's job (run more processes); scheduling is cron's job</td>
+</tr>
+<tr>
+<td><strong>OpenAI-compatible interface</strong></td>
+<td>Works with llama.cpp, vLLM, Ollama, or any compatible endpoint — no vendor lock-in</td>
+</tr>
+<tr>
+<td><strong>CLI-first</strong></td>
+<td>Pipes, exit codes, and scripts are first-class; the web UI is just a single-session view of the same loop</td>
+</tr>
+</tbody>
+</table>
+<p>The whole harness is five small Python files with no framework and no build step.
+You can read the entire thing in an afternoon — that's a feature.</p>
+<h2>Quickstart</h2>
+<p>You need an OpenAI-compatible model server. The reference setup is
+<a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>'s <code>llama-server</code> running a
+Qwen3-class GGUF with a 32K–64K context, but any compatible endpoint works.</p>
+<pre><code class="language-bash"># 1. Start your model server (example: llama.cpp)
+llama-server -m /path/to/model.gguf --port 8080 -c 49152
+
+# 2. Install tiny-agent
+git clone &lt;this-repo&gt;
+cd tiny-agent
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+
+# 3. Point it at your server (one-time)
+mkdir -p ~/.config/tiny-agent
+cat &gt; ~/.config/tiny-agent/.env &lt;&lt;'ENVEOF'
+TINY_AGENT_BASE_URL=http://127.0.0.1:8080/v1
+TINY_AGENT_API_KEY=none
+ENVEOF
+
+# 4. Run it in the directory you want to work in
+cd ~/some-project
+python /path/to/tiny-agent/agent.py &quot;write unit tests for utils.py&quot;
+</code></pre>
+<p>A launcher script on your <code>$PATH</code> (a one-line wrapper) makes step 4 just <code>tiny-agent</code>.</p>
+<h2>The constitution</h2>
+<blockquote>
+<p><strong>tiny-agent = one process, one session, one agent loop. The ledger is persistent
+and resumable. CLI is the first citizen; web is a single-session view of the same loop.
+Cross-session parallelism belongs to the operating system (multiple processes);
+scheduling belongs to the system cron (+ one-shot tasks).</strong></p>
+</blockquote>
+<p>In practice:</p>
+<ul>
+<li><strong>No in-process multi-session routing.</strong> Want two agents? Start two processes.
+  Want a dashboard? That's what terminal multiplexers and browser tabs are for.</li>
+<li><strong>No embedded scheduler.</strong> <code>cron</code> + a one-shot invocation composes better than
+  any in-process scheduler ever will.</li>
+<li><strong>No third-party multiplexer integration.</strong> Compose, don't integrate.</li>
+</ul>
+<p>Sessions are cheap and bound to their birth directory: every session ledger records
+its working directory in its first line, and resuming the session resumes the directory.</p>
+<h2>Usage</h2>
+<p><strong>Interactive REPL</strong> — start in any project directory:</p>
+<pre><code>tiny-agent                     # interactive
+tiny-agent &quot;initial task&quot;      # interactive, seeded with a task
+tiny-agent --resume            # pick a past session to continue
+tiny-agent --web               # local web UI: same loop, browser view
+</code></pre>
+<p>Interactive commands: <code>/new</code> <code>/resume</code> <code>/compact</code> <code>/paste</code> <code>/skill</code> <code>/status</code> <code>/detect</code> <code>/help</code> <code>/exit</code></p>
+<p><strong>Sessions &amp; memory.</strong> Every conversation is an append-only JSONL ledger in
+<code>~/.tiny-agent/sessions/</code>. Long tasks are driven through files: the agent writes
+PLAN.md/NOTES.md as it works, <code>/compact</code> snapshots state into NOTES.md, and a fresh
+session resumes from it. The <code>recall</code> tool lets the agent search its own past sessions.</p>
+<p><strong>Project conventions.</strong> Drop an <code>AGENTS.md</code> in your project root (or <code>.tiny-agent/AGENTS.md</code>)
+and it's appended to the system prompt — project-specific rules, test commands,
+terminology — so you never repeat yourself.</p>
+<p><strong>Skills.</strong> Skills are directories with a <code>SKILL.md</code> (Agent Skills format: YAML frontmatter
+with <code>name</code>/<code>description</code>, body is instructions). The system prompt carries only the
+one-line catalog; the agent loads full instructions on demand with <code>load_skill</code>.
+Skills are discovered from <code>skills/</code> next to the installation and <code>~/.agents/skills/</code>.
+The core ships no skills — they belong to your application layer.</p>
+<h2>Configuration</h2>
+<p>Environment variables, highest priority first: shell env → <code>~/.config/tiny-agent/.env</code> → defaults.
+tiny-agent deliberately does <strong>not</strong> read <code>.env</code> in your project directory.</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>TINY_AGENT_BASE_URL</code></td>
+<td><code>http://localhost:8080/v1</code></td>
+<td>OpenAI-compatible endpoint</td>
+</tr>
+<tr>
+<td><code>TINY_AGENT_MODEL</code></td>
+<td><code>local</code></td>
+<td>Model name (llama-server ignores it; cloud endpoints need a real one)</td>
+</tr>
+<tr>
+<td><code>TINY_AGENT_CTX</code></td>
+<td>auto-detected</td>
+<td>Context budget in tokens (auto-probed from llama-server <code>/props</code>)</td>
+</tr>
+<tr>
+<td><code>TINY_AGENT_API_KEY</code></td>
+<td><code>none</code></td>
+<td>API key — reads only this, never <code>OPENAI_API_KEY</code></td>
+</tr>
+<tr>
+<td><code>TINY_AGENT_MULTIMODAL</code></td>
+<td><code>0</code></td>
+<td><code>1</code> if the model accepts image input</td>
+</tr>
+<tr>
+<td><code>TINY_AGENT_WEB</code></td>
+<td><code>0</code></td>
+<td>Enable <code>web_search</code>/<code>web_fetch</code> tools</td>
+</tr>
+<tr>
+<td><code>TAVILY_API_KEY</code></td>
+<td>—</td>
+<td>Required for <code>web_search</code></td>
+</tr>
+<tr>
+<td><code>TINY_AGENT_SHOW_REASONING</code></td>
+<td><code>1</code></td>
+<td>Render reasoning summaries in the terminal</td>
+</tr>
+<tr>
+<td><code>TINY_AGENT_MAX_ITERS</code></td>
+<td><code>200</code></td>
+<td>Hard iteration cap per user message (backstop only)</td>
+</tr>
+</tbody>
+</table>
+<h2>Tools</h2>
+<p><code>bash</code> · <code>read_file</code> · <code>write_file</code> · <code>edit_file</code> — the UNIX quartet, with strict
+character budgets and spill-to-disk paging. Plus <code>view_image</code> (multimodal models),
+<code>web_search</code>/<code>web_fetch</code> (opt-in), <code>load_skill</code>, <code>spawn_subagent</code>, and <code>recall</code>.</p>
+<p>Read-only tool calls in one batch run in parallel; any write makes the batch serial.
+Bash runs with stdin closed — interactive commands fail fast instead of hanging.</p>
+<p>Deliberately <strong>not</strong> built in: PDF/Office extraction, OCR, or any domain-specific
+machinery. The agent already knows how to <code>pip install</code> and write a thirty-line
+script — specialized tooling belongs in skills and your application layer, not the core.</p>
+<h2>Development</h2>
+<pre><code class="language-bash">pip install -r requirements.txt
+python3 -m pytest tests/ -q
+</code></pre>
+<p>Layout: <code>agent.py</code> (loop/CLI/sessions) · <code>tools.py</code> (tool implementations + truncation) ·
+<code>prompt.py</code> (system prompt) · <code>web.py</code> (single-file web UI, embedded HTML, no framework) ·
+<code>deliverables.py</code> (output file tracking) · <code>tests/</code> (pytest, no network).</p>
+<h2>License</h2>
+<p>Apache-2.0. Vendor assets under <code>web_assets/</code> (KaTeX, mermaid) are MIT-licensed;
+see <code>web_assets/README.md</code>.</p></main>
+<footer>tiny-agent — a tiny local-first agent harness · Apache-2.0 licensed</footer>
+</body></html>

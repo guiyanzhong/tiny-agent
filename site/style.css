@@ -1,0 +1,70 @@
+:root {
+  --bg: #f6f7f9; --card: #fff; --fg: #1a1a1a; --meta: #6b7280;
+  --line: #e2e4e8; --accent: #0f766e; --accent2: #c23a2b; --prebg: #f1efe9;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.65 -apple-system, 'Segoe UI', 'Helvetica Neue', sans-serif; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* nav */
+.topnav { display: flex; justify-content: space-between; align-items: baseline;
+  max-width: 880px; margin: 0 auto; padding: 22px 20px 10px; }
+.brand { font-family: var(--mono); font-weight: 700; font-size: 19px; color: var(--fg); }
+.navlinks a { margin-left: 18px; font-size: 14px; color: var(--meta); }
+.navlinks a:hover { color: var(--accent); }
+
+/* hero */
+.hero { max-width: 880px; margin: 0 auto; padding: 48px 20px 30px; }
+.hero h1 { font-family: var(--mono); font-size: 42px; margin: 0 0 6px; letter-spacing: -1px; }
+.hero h1 .dash { color: var(--accent); }
+.hero .tagline { font-size: 21px; color: var(--fg); margin: 10px 0 6px; font-weight: 600; }
+.hero .sub { color: var(--meta); max-width: 640px; }
+.badges { margin: 18px 0 0; font-family: var(--mono); font-size: 13px; }
+.badges span { background: var(--prebg); border: 1px solid var(--line); border-radius: 5px;
+  padding: 3px 9px; margin-right: 8px; }
+
+/* sections */
+section { max-width: 880px; margin: 0 auto; padding: 26px 20px; }
+h2 { font-size: 22px; margin: 0 0 14px; letter-spacing: -0.3px; }
+h2 .no { font-family: var(--mono); color: var(--accent); font-size: 15px; margin-right: 8px; }
+
+/* conviction cards */
+.convictions { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px,1fr)); gap: 14px; }
+.conv { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+.conv h3 { font-size: 15.5px; margin: 0 0 8px; }
+.conv p { font-size: 14px; color: var(--meta); margin: 0; }
+.conv .mono { font-family: var(--mono); font-size: 12.5px; color: var(--accent); }
+
+/* shots */
+.shot { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px; margin: 16px 0; }
+.shot img { width: 100%; border-radius: 6px; display: block; }
+.shot figcaption { font-size: 13px; color: var(--meta); padding: 8px 4px 2px; }
+
+/* code */
+pre { background: #23272e; color: #e5e7eb; padding: 16px 18px; border-radius: 9px;
+  overflow-x: auto; font-family: var(--mono); font-size: 13.5px; line-height: 1.55; }
+pre .c { color: #7d8590; }
+code { font-family: var(--mono); font-size: 0.9em; background: var(--prebg);
+  padding: 1.5px 5px; border-radius: 4px; }
+pre code { background: none; padding: 0; }
+
+/* flow diagram inline */
+.flow { font-family: var(--mono); font-size: 12.5px; overflow-x: auto; white-space: nowrap;
+  background: var(--card); border: 1px solid var(--line); border-radius: 9px; padding: 14px 16px; }
+.flow .gate { color: var(--accent); font-weight: 700; }
+.flow .bot { color: #2563eb; }
+
+footer { max-width: 880px; margin: 0 auto; padding: 30px 20px 46px;
+  color: var(--meta); font-size: 13.5px; border-top: 1px solid var(--line); margin-top: 34px; }
+
+/* docs pages */
+.docpage main.doc { max-width: 780px; margin: 0 auto; padding: 20px 20px 40px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-top: 14px; }
+.doc h1 { font-size: 24px; } .doc h2 { font-size: 19px; margin-top: 26px; }
+.doc pre { font-size: 12.5px; }
+.doc table { border-collapse: collapse; }
+.doc th, .doc td { border: 1px solid var(--line); padding: 5px 12px; font-size: 14px; }

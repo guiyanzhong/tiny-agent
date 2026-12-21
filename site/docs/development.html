@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Development guide — tiny-agent docs</title>
+<link rel="stylesheet" href="../style.css">
+</head><body class="docpage">
+<nav class="topnav"><a href="../index.html" class="brand">tiny-agent</a>
+<span class="navlinks"><a href="../index.html">home</a><a href="index.html">docs</a>
+<a href="https://github.com/guiyanzhong/tiny-agent">github</a></span></nav>
+<main class="doc"><h1>AGENTS.md — tiny-agent development guide</h1>
+<p>This repository is the tiny-agent core: a single-machine agent harness.
+Entry points for agents working on this repo:</p>
+<h2>The constitution (one sentence)</h2>
+<p><strong>tiny-agent = one process, one session, one agent loop; the ledger is persistent and
+resumable; CLI is the first citizen (composable pipes, correct exit codes); web is a
+single-session view of the same loop. Cross-session parallelism is the operating
+system's job (multiple processes); scheduling is the system cron's job (+ one-shot).</strong></p>
+<ul>
+<li>Never build in-process multi-session routing, embedded schedulers, or third-party
+  multiplexer integrations — that complexity belongs to the outside world, not this program.</li>
+<li>Session switching (web/CLI new/resume) is serial replacement: refusing to switch
+  while a run is active is an iron rule; if you need parallel, start another instance.</li>
+</ul>
+<h2>Discipline</h2>
+<ul>
+<li>CLI/one-shot is the first citizen; web (<code>--web</code>) is only a local observation window:
+  <code>web.py</code> stays single-file, embedded HTML, no frameworks, no build chain.</li>
+<li><code>PLAN.md</code>/<code>NOTES.md</code> in the repo root are runtime task artifacts — never overwrite or commit them.</li>
+<li>Run focused tests while debugging; before handoff run <code>python3 -m pytest tests/ -q</code> and
+  <code>git diff --check</code>, record actual results, mark unverified things as unverified.</li>
+<li>Core ships no domain tooling: no PDF/Office extraction, no OCR, no industry skills.
+  If a feature needs heavy third-party libraries, it almost certainly belongs in an
+  upper-layer skill repository, not here.</li>
+<li>Dependencies are load-bearing costs: every addition must justify itself against
+  the "small models, limited hardware" mission. Licenses must be permissive
+  (no AGPL/ copyleft runtime dependencies).</li>
+</ul>
+<h2>Layout</h2>
+<ul>
+<li><code>agent.py</code> — agent loop, CLI REPL, session ledger, context management</li>
+<li><code>tools.py</code> — tool implementations + truncation/spill logic</li>
+<li><code>prompt.py</code> — system prompt generation (budget-aware)</li>
+<li><code>web.py</code> — single-file web UI (starlette + embedded HTML/JS)</li>
+<li><code>deliverables.py</code> — output file tracking</li>
+<li><code>tests/</code> — pytest; no network access required</li>
+</ul></main>
+<footer>tiny-agent — a tiny local-first agent harness · Apache-2.0 licensed</footer>
+</body></html>

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tiny-agent — a tiny agent harness designed for tight context budgets</title>
+<meta name="description" content="One process, one session, one agent loop. A tiny local-first coding agent harness designed for tight context budgets: append-only conversation, aggressive truncation, files as memory, CLI-first. Friendly to small models, frugal on any model.">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<nav class="topnav"><a href="index.html" class="brand">tiny-agent</a>
+<span class="navlinks"><a href="docs/index.html">docs</a>
+<a href="https://github.com/guiyanzhong/tiny-agent">github</a></span></nav>
+
+<div class="hero">
+<h1>tiny<span class="dash">-</span>agent</h1>
+<p class="tagline">A tiny, local-first agent harness designed for tight context budgets — friendly to small models, frugal on any model.</p>
+<p class="sub">One process, one session, one agent loop. Five small Python files, no framework, no build step — you can read the whole thing in an afternoon. That's a feature.</p>
+<div class="badges"><span>python</span><span>llama.cpp / vLLM / ollama</span><span>CLI-first</span><span>~5k lines</span><span>Apache-2.0</span></div>
+</div>
+
+<section>
+<h2><span class="no">01</span>Designed for the opposite situation</h2>
+<p>Most coding agents assume the model is very smart, the context is very large, prefill is fast, and cloud compute is always available. tiny-agent is built for the hardest case of a universal condition — a small model (8B–35B) on a single consumer GPU, 32K–64K of context, slow prefill — because context is finite and prefill is never free, no matter how big the model. Constraints that severe become design principles; the discipline then pays off on any model.</p>
+</section>
+
+<section>
+<h2><span class="no">02</span>Constraints as principles</h2>
+<div class="convictions">
+<div class="conv"><h3>Append-only conversation</h3><p>History is never rewritten, so llama.cpp's prefix cache only re-prefills the delta each turn. Speed through honesty.</p><p class="mono">never rewrite, never compact destructively</p></div>
+<div class="conv"><h3>Aggressive truncation</h3><p>At local prefill speeds every 1K tokens of tool output is seconds of waiting. Overflow spills to disk and stays pageable.</p><p class="mono">head+tail, spill files, offsets</p></div>
+<div class="conv"><h3>Files as memory</h3><p>PLAN.md / NOTES.md carry state across sessions instead of pretending the context window is infinite.</p><p class="mono">memory you can read, diff and grep</p></div>
+<div class="conv"><h3>One process, one session, one loop</h3><p>Parallelism is the operating system's job — run more processes. Scheduling is cron's job. Not ours.</p><p class="mono">no scheduler, no mux, no platform</p></div>
+<div class="conv"><h3>OpenAI-compatible interface</h3><p>llama.cpp, vLLM, Ollama or any compatible endpoint. No vendor lock-in, no cloud requirement.</p><p class="mono">one env var to repoint</p></div>
+<div class="conv"><h3>CLI-first</h3><p>Pipes, exit codes and scripts are first-class citizens. The web UI is just a single-session view of the same loop.</p><p class="mono">composable, scriptable, honest exits</p></div>
+</div>
+</section>
+
+<section>
+<h2><span class="no">03</span>What a session looks like</h2>
+<pre>$ tiny-agent --dir ~/project
+
+you&gt; write unit tests for utils.py
+
+→ read_file utils.py
+→ write_file test_utils.py
+→ bash python3 -m pytest test_utils.py -q
+  7 passed in 0.42s
+
+Done — 7 tests covering the parsing edge cases we discussed.
+Two of them failed on the first pass; the fix was in utils.py:88
+(empty-string input slipped past the guard). Committed as a41f9c2.</pre>
+<p style="margin-top:10px">Small models do real work when the harness stops wasting their context. The discipline is in the plumbing, not the prompting.</p>
+</section>
+
+<section>
+<h2><span class="no">04</span>Quickstart</h2>
+<pre><span class="c"># 1. start your model server (llama.cpp example)</span>
+llama-server -m /path/to/model.gguf --port 8080 -c 49152
+
+<span class="c"># 2. install</span>
+git clone https://github.com/guiyanzhong/tiny-agent
+cd tiny-agent &amp;&amp; python3 -m venv .venv &amp;&amp; . .venv/bin/activate
+pip install -r requirements.txt
+
+<span class="c"># 3. point it at your server (one-time)</span>
+mkdir -p ~/.config/tiny-agent
+echo "TINY_AGENT_BASE_URL=http://127.0.0.1:8080/v1" &gt; ~/.config/tiny-agent/.env
+
+<span class="c"># 4. run it where you want work done</span>
+cd ~/some-project
+python /path/to/tiny-agent/agent.py "write unit tests for utils.py"</pre>
+<p>Full setup, deployment and configuration: <a href="docs/index.html">the docs</a>.</p>
+</section>
+
+<section>
+<h2><span class="no">05</span>What it deliberately is not</h2>
+<p>Not a platform, not a multi-agent orchestrator, not a framework with a plugin ecosystem. Concurrency belongs to the operating system, scheduling belongs to cron, and complexity belongs to the outside world. If you want an agent you can fully understand, modify, and trust on your own hardware — this is the size of that.</p>
+</section>
+
+<footer>tiny-agent · Apache-2.0 licensed · <a href="https://github.com/guiyanzhong/tiny-agent">github</a> · a sibling of <a href="https://tiny-tracker.dev">tiny-tracker</a></footer>
+</body></html>
