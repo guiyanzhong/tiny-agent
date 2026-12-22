@@ -14,6 +14,23 @@ TEMPLATE = """<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} — tiny-agent docs</title>
+<link rel="canonical" href="{canonical}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="tiny-agent">
+<meta property="og:title" content="tiny-agent — a tiny agent harness designed for tight context budgets">
+<meta property="og:description" content="One process, one session, one agent loop. A tiny local-first coding agent harness for tight context budgets: append-only conversation, aggressive truncation, files as memory, CLI-first.">
+<meta property="og:url" content="{canonical}">
+<meta property="og:image" content="https://tiny-agent.dev/assets/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="tiny-agent — a tiny agent harness designed for tight context budgets">
+<meta name="twitter:description" content="One process, one session, one agent loop. A tiny local-first coding agent harness for tight context budgets: append-only conversation, aggressive truncation, files as memory, CLI-first.">
+<meta name="twitter:image" content="https://tiny-agent.dev/assets/og-image.png">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="../style.css">
 </head><body class="docpage">
 <nav class="topnav"><a href="../index.html" class="brand">tiny-agent</a>
@@ -34,11 +51,13 @@ def main():
         text = (ROOT / src).read_text(encoding="utf-8")
         body = mdlib.markdown(text, extensions=["fenced_code", "tables"])
         (SITE / "docs" / out).write_text(
-            TEMPLATE.format(title=html.escape(title), body=body), encoding="utf-8")
+            TEMPLATE.format(title=html.escape(title), body=body,
+                            canonical=f"https://tiny-agent.dev/docs/{out}"), encoding="utf-8")
         links.append(f'<li><a href="{out}">{html.escape(title)}</a></li>')
         print(f"rendered {out}")
     idx = TEMPLATE.format(title="index",
-        body=f"<h1>Documentation</h1><ul>{''.join(links)}</ul>")
+        body=f"<h1>Documentation</h1><ul>{''.join(links)}</ul>",
+        canonical="https://tiny-agent.dev/docs/")
     (SITE / "docs" / "index.html").write_text(idx, encoding="utf-8")
     print("rendered index.html")
 

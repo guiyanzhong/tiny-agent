@@ -1,0 +1,22 @@
+# tiny-agent
+
+> tiny-agent is a tiny, local-first coding agent harness designed for tight context budgets — friendly to small models (8B–35B on a single consumer GPU, 32K–64K context), frugal on any model. One process, one session, one agent loop. About five small Python files, no framework, no build step. Apache-2.0 licensed.
+
+## Key facts
+
+- Append-only conversation: history is never rewritten, so llama.cpp's prefix cache only re-prefills the delta each turn.
+- Aggressive truncation: tool output is head+tail with offsets; overflow spills to disk files that stay pageable.
+- Files as memory: PLAN.md / NOTES.md carry state across sessions — memory you can read, diff and grep.
+- One process, one session, one loop: parallelism is the operating system's job (run more processes), scheduling is cron's job. No scheduler, no mux, no platform.
+- OpenAI-compatible interface: llama.cpp, vLLM, Ollama or any compatible endpoint — one env var to repoint, no cloud requirement.
+- CLI-first: pipes, exit codes and scripts are first-class citizens; the web UI is a single-session view of the same loop.
+
+## Docs
+
+- [Quickstart](https://tiny-agent.dev/docs/quickstart.html): model server, install, first run
+- [Development guide](https://tiny-agent.dev/docs/development.html): architecture and contribution rules
+
+## Links
+
+- [GitHub repository](https://github.com/guiyanzhong/tiny-agent)
+- [tiny-tracker](https://tiny-tracker.dev): sibling project — a ledger-first ticket hub for human-agent teams
