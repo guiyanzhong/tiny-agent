@@ -13,8 +13,8 @@
 
 ## Docs
 
-- [Quickstart](https://tiny-agent.dev/docs/quickstart.html): model server, install, first run
-- [Development guide](https://tiny-agent.dev/docs/development.html): architecture and contribution rules
+- [Quickstart](https://tiny-agent.dev/docs/quickstart): model server, install, first run
+- [Development guide](https://tiny-agent.dev/docs/development): architecture and contribution rules
 
 ## Links
 

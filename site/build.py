@@ -52,7 +52,7 @@ def main():
         body = mdlib.markdown(text, extensions=["fenced_code", "tables"])
         (SITE / "docs" / out).write_text(
             TEMPLATE.format(title=html.escape(title), body=body,
-                            canonical=f"https://tiny-agent.dev/docs/{out}"), encoding="utf-8")
+                            canonical=f"https://tiny-agent.dev/docs/{out.removesuffix('.html')}"), encoding="utf-8")
         links.append(f'<li><a href="{out}">{html.escape(title)}</a></li>')
         print(f"rendered {out}")
     idx = TEMPLATE.format(title="index",
