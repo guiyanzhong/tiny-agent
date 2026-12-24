@@ -19,6 +19,10 @@ system's job (multiple processes); scheduling is the system cron's job (+ one-sh
 
 - CLI/one-shot is the first citizen; web (`--web`) is only a local observation window:
   `web.py` stays single-file, embedded HTML, no frameworks, no build chain.
+  One-shot `-p` has an integration contract for consuming programs/agents — stdout carries
+  only the final answer; stderr is human diagnostics and must not be merged into it
+  (documented in README, "One-shot mode" section). Don't break it with new stderr→stdout
+  routing or stdout banners.
 - `PLAN.md`/`NOTES.md` in the repo root are runtime task artifacts — never overwrite or commit them.
 - Run focused tests while debugging; before handoff run `python3 -m pytest tests/ -q` and
   `git diff --check`, record actual results, mark unverified things as unverified.

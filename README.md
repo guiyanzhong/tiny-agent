@@ -85,6 +85,22 @@ tiny-agent --web               # local web UI: same loop, browser view
 
 Interactive commands: `/new` `/resume` `/compact` `/paste` `/skill` `/status` `/detect` `/help` `/exit`
 
+**One-shot mode** — for scripts and pipes: runs one turn, then exits. Stdout carries only the
+turn's final answer (intermediate narration and diagnostics go to stderr; reasoning is never
+rendered). The session is still logged and can be continued later with `--resume`.
+
+*Integration contract for calling programs/agents:* consume **stdout only**, and never merge
+stderr into it. Stderr is human-facing diagnostics — progress narration, warnings/errors, and
+the `session log:` path. Exit codes are the machine-readable signal for failure (see below).
+
+```
+tiny-agent -p "task"           # one-shot: print the response and exit
+tiny-agent --print < task.txt  # same, prompt read from stdin
+```
+
+Exit codes: `0` completed · `130` interrupted (Ctrl+C) · `1` any other terminal state
+(LLM/tool error, concurrent run rejected, runaway tool loop, max iterations).
+
 **Sessions & memory.** Every conversation is an append-only JSONL ledger in
 `~/.tiny-agent/sessions/`. Long tasks are driven through files: the agent writes
 PLAN.md/NOTES.md as it works, `/compact` snapshots state into NOTES.md, and a fresh

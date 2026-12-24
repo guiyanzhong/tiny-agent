@@ -4,6 +4,8 @@
 Usage:
   python agent.py                    # interactive REPL
   python agent.py "fix the bug in foo.py"  # start seeded with an initial task
+  python agent.py -p "fix the bug in foo.py"  # non-interactive: print the response and exit
+  python agent.py --print < prompt.txt       # same, prompt read from stdin
 
 Config priority: environment variables > ~/.config/tiny-agent/.env > code defaults.
 It never reads .env from the working directory (the project you cd into) or the repo root, avoiding pollution.
@@ -563,7 +565,7 @@ def _load_skill(name: str) -> str:
 
 def _system_prompt(root: str = "") -> str:
     """Generate the system prompt from current CTX_BUDGET and vision capability, appending the skill catalog and project AGENTS.md."""
-    return make_system_prompt(CTX_BUDGET, MULTIMODAL) + _skill_catalog() + _load_agents_md(root)
+    return make_system_prompt(CTX_BUDGET, MULTIMODAL, MODEL) + _skill_catalog() + _load_agents_md(root)
 
 
 def _detect_server_props(base_url: str, timeout: float = 3.0) -> tuple[int | None, str | None]:
@@ -767,6 +769,16 @@ class IO:
     def delta_end(self) -> None:
         """A streaming message ended (no-op in line mode, reserved for future frontends)."""
 
+    def settle_delta(self, route: str = "stdout") -> None:
+        """A streamed assistant message settled — route its text now: "stdout" = this was the
+        turn's final answer; "stderr" = intermediate narration (tool rounds follow, or partial
+        text from a failed/truncated/interrupted stream); "drop" = internal text (the compact
+        snapshot lands in NOTES.md, never user output). Line mode streams straight through, so
+        nothing is buffered and this is a no-op; only buffering frontends (PrintIO) implement it."""
+
+    def shows_reasoning(self) -> bool:
+        return SHOW_REASONING
+
     async def read_input(self) -> str:
         raise NotImplementedError
 
@@ -844,6 +856,50 @@ class TerminalIO(IO):
     def shutdown(self) -> None:
         """Exit teardown (line mode has no persistent resources; reserved for future frontends)."""
 
+
+class PrintIO(IO):
+    """Non-interactive `-p` output: stdout carries only the turn's final answer.
+
+    Assistant text is buffered per streamed message and routed when it settles (settle_delta):
+    the final answer → stdout; intermediate narration (rounds followed by tool calls, partial
+    text from failed/truncated/interrupted streams) → stderr, so a human watcher still sees
+    progress while scripts get a clean stdout; compact snapshot text → dropped (internal state,
+    persisted to NOTES.md, never script output). Operational `write()` chatter is dropped;
+    warnings/errors go to stderr. Reasoning is never rendered in print mode.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._pending: list[str] = []  # content deltas buffered until the message settles
+
+    def write(self, text: str = "", style: str = "") -> None:
+        if style in ("err", "warn") and text:
+            print(text, file=sys.stderr)
+
+    def delta(self, text: str, kind: str = "content") -> None:
+        if kind == "reasoning":
+            return
+        self._pending.append(text)
+
+    def settle_delta(self, route: str = "stdout") -> None:
+        text = "".join(self._pending)
+        self._pending.clear()
+        if not text or route == "drop":
+            return
+        stream = sys.stdout if route == "stdout" else sys.stderr
+        stream.write(text)
+        stream.flush()
+
+    def shutdown(self) -> None:
+        """Teardown backstop: text still pending means the turn died in an unhandled window —
+        keep it visible on stderr rather than silently losing output already produced."""
+        if self._pending:
+            sys.stderr.write("".join(self._pending))
+            sys.stderr.flush()
+            self._pending.clear()
+
+    def shows_reasoning(self) -> bool:
+        return False
 
 
 def _fixed_history_view(messages: list, io: IO) -> list:
@@ -1022,10 +1078,10 @@ async def stream_step(client: AsyncOpenAI, messages: list, io: IO, with_tools: b
                         reasoning_fields.add(reasoning_field)
                     if emit:
                         emit("reasoning_delta", text=rc)
-                    if SHOW_REASONING:
+                    if io.shows_reasoning():
                         io.delta(rc, "reasoning")
                 if delta.content:
-                    if reasoning and SHOW_REASONING and not printed_content_after_reasoning:
+                    if reasoning and io.shows_reasoning() and not printed_content_after_reasoning:
                         io.delta("\n")  # newline separating reasoning from body text (only once)
                         printed_content_after_reasoning = True
                     content += delta.content
@@ -1588,6 +1644,7 @@ async def _spawn_subagent(client: AsyncOpenAI, task: str, context: str = "", io:
         repeat_counts: Counter = Counter()
         for _ in range(30):
             msg, _usage, _finish_reason = await stream_step(client, sub_msgs, io)
+            io.settle_delta("stderr")  # sub-agent text is process material for the main agent, never the user's answer (stdout stays final-answer-only in print mode)
             sub_msgs.append(msg)
             if not msg.get("tool_calls"):
                 return msg.get("content") or "(no content)"
@@ -1660,8 +1717,14 @@ def _build_user_message(user_input: str, root: str | None = None) -> dict:
 
 
 async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, logger: "SessionLogger | None" = None, io: IO | None = None, compact: bool = False,
-                   session: Session | None = None) -> None:
+                   session: Session | None = None) -> str:
     """Handle one user message: loop LLM → tools until the model stops calling tools.
+
+    Returns the terminal status ("completed" | "interrupted" | "error" | "runaway" | "max_iters");
+    "rejected" = refused outright because another run is active for the root, before any Run
+    exists (so nothing is recorded). The returned value matches what run.finish() records, except
+    the outer-cancellation path, which re-raises CancelledError (the finally block still records
+    "interrupted"). Callers that only drive the REPL may ignore it.
 
     compact=True (/compact or context-pressure triggered): this round is a state snapshot — requested once
     without tools, the reply text lands directly in NOTES.md and ends; the model gets no chance to emit giant
@@ -1691,7 +1754,7 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
         messages = session.messages
     if _ACTIVE_RUNS.get(session.root, 0) > 0:
         io.write(f"  [rejected: a run is already active for {session.root}; only one run per project at a time]", "warn")
-        return
+        return "rejected"
     _ACTIVE_RUNS[session.root] = _ACTIVE_RUNS.get(session.root, 0) + 1
     run = Run(session)
     session.run = run
@@ -1719,7 +1782,8 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
                 compact_tries += 1
                 if compact_tries > AUTO_COMPACT_MAX_ITER:
                     io.write("  [compact retries exhausted; NOTES.md not written]", "warn")
-                    return
+                    terminal = "error"
+                    return terminal
 
             # inject queued mid-run steering at iteration boundaries; not during compact teardown, to avoid scrambling the state snapshot
             if not compacting:
@@ -1740,16 +1804,18 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
                                                               model=session.model, emit=run.emit)
             except (asyncio.CancelledError, KeyboardInterrupt):
                 terminal = "interrupted"
+                io.settle_delta("stderr")  # partial text from the interrupted stream stays visible
                 io.write("  [interrupted, control returned]", "warn")
-                return
+                return terminal
             if usage is None:
                 # API error (already printed by stream_step): pseudo Error messages don't enter the session,
                 # _STATUS keeps its last value so the status bar doesn't flash 0%; during compact, retry
+                io.settle_delta("drop" if compacting else "stderr")
                 if compacting:
                     append({"role": "user", "content": f"The previous request failed. {COMPACT_RETRY_PROMPT}"}, injected=True)
                     continue
                 terminal = "error"
-                return
+                return terminal
             append(msg)
             prompt_tokens = usage["prompt"]
             completion_tokens = usage["completion"]
@@ -1798,6 +1864,7 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
             # compact: the summary is persisted to NOTES.md by us (this iteration's request carries no tools,
             # the model can only reply plain text); unfinished/truncated snapshots are only shown in terminal, never overwriting the previous version
             if compacting:
+                io.settle_delta("drop")  # snapshot text is internal state (goes to NOTES.md), never script output
                 content = msg.get("content") or ""
                 problem = _snapshot_finish_problem(content, finish_reason)
                 if problem is None:
@@ -1807,10 +1874,10 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
                         io.write("  [compact done; NOTES.md written, /new will auto-restore it]", "warn")
                     else:
                         io.write(f"  [compact failed to write NOTES.md: {result}]", "warn")
-                    return
+                    return terminal
                 if finish_reason == "length":
                     io.write(f"  [incomplete snapshot: {problem}; NOTES.md not overwritten]", "warn")
-                    return
+                    return terminal
                 io.write(f"  [incomplete snapshot: {problem}; retrying]", "warn")
                 append({"role": "user", "content": COMPACT_RETRY_PROMPT}, injected=True)
                 continue
@@ -1823,14 +1890,19 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
                         "content": "Error: model output truncated; tool call not executed.",
                     })
                 io.write("  [model output truncated; tool call not executed; protocol repaired, control returned]", "warn")
-                return
+                io.settle_delta("stderr")  # narration preceding the truncated tool calls stays visible
+                terminal = "error"
+                return terminal
 
             if not msg.get("tool_calls"):
                 if not compacting and io.pending_steers():
                     # tail steering: control isn't returned; injected at the next boundary, the answer continues (answered on the spot, queue drained)
+                    io.settle_delta("stderr")
                     continue
-                return  # the model returns control
+                io.settle_delta("stdout")  # this message is the turn's final answer
+                return terminal  # the model returns control
 
+            io.settle_delta("stderr")  # narration followed by tool calls: intermediate, scripts still see it on stderr
             try:
                 status = await _run_tool_calls(client, msg["tool_calls"], tool_repeat_counts, append, io, session)
             except (asyncio.CancelledError, KeyboardInterrupt):
@@ -1843,11 +1915,11 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
             if status == "interrupted":
                 terminal = "interrupted"
                 io.write("  [interrupted; unfinished tool calls marked interrupted, control returned]", "warn")
-                return
+                return terminal
             if status == "runaway":
                 terminal = "runaway"
                 io.write(f"  [identical tool call (same arguments) repeated {REPEAT_LIMIT} times; suspected runaway, control returned]", "warn")
-                return
+                return terminal
 
             # context pressure: project the next request — last prompt plus not-yet-counted
             # new results (tool output/steering); without usage, full re-estimation. Auto-compact or warn once, per settings
@@ -1869,6 +1941,7 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
         io.write("  [max iterations reached, control returned]", "warn")
     except (asyncio.CancelledError, KeyboardInterrupt):
         terminal = "interrupted"
+        io.settle_delta("stderr")  # partial text from the interrupted turn stays visible
         raise
     finally:
         io.set_running(False)
@@ -1884,6 +1957,7 @@ async def run_turn(client: AsyncOpenAI, messages: list | None, user_input: str, 
         _ACTIVE_RUNS[session.root] = _ACTIVE_RUNS.get(session.root, 1) - 1
         if _ACTIVE_RUNS[session.root] <= 0:
             _ACTIVE_RUNS.pop(session.root, None)
+    return terminal
 
 
 async def _run_shell_direct(command: str, io: IO) -> None:
@@ -2014,13 +2088,13 @@ async def _guarded(coro):
         raise asyncio.CancelledError
 
 
-async def _spawn_turn(coro, io: IO) -> None:
+async def _spawn_turn(coro, io: IO) -> str | None:
     """Wrap a piece of interruptible work (turn or !cmd) as a task attached to io.current_turn,
     giving Esc / Ctrl+C a precise cancellation target."""
     task = asyncio.ensure_future(_guarded(coro))
     io.current_turn = task
     try:
-        await task
+        return await task
     finally:
         io.current_turn = None
 
@@ -2284,6 +2358,62 @@ def _run_line_mode(client: AsyncOpenAI, messages: list, logger: SessionLogger,
     drive()
 
 
+async def _print_main(client: AsyncOpenAI, messages: list, logger: SessionLogger,
+                      io: PrintIO, prompt: str) -> str:
+    """One non-interactive turn; returns run_turn's terminal status."""
+    try:
+        return await _spawn_turn(run_turn(client, messages, prompt, logger, io), io)
+    except asyncio.CancelledError:
+        return "interrupted"
+
+
+def _print_exit_code(status: str) -> int:
+    if status == "completed":
+        return 0
+    if status == "interrupted":
+        return 130
+    return 1
+
+
+def _run_print_mode(client: AsyncOpenAI, messages: list, logger: SessionLogger,
+                    io: PrintIO, prompt: str) -> int:
+    """Driver for `-p`: one turn, then exit. Mirrors _run_line_mode's Ctrl+C handling."""
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    main_task = loop.create_task(_print_main(client, messages, logger, io, prompt))
+    status = "error"
+
+    def drive() -> None:
+        nonlocal status
+        try:
+            while not main_task.done():
+                try:
+                    status = loop.run_until_complete(main_task)
+                except KeyboardInterrupt:
+                    t = io.current_turn
+                    if t is not None and not t.done():
+                        t.cancel()
+                    elif not main_task.done():
+                        main_task.cancel()
+                except asyncio.CancelledError:
+                    status = "interrupted"
+                    break
+        finally:
+            # order matters: cancel/drain background tasks BEFORE shutdown, so any delta they
+            # still write lands in the buffer while flushing can still see it
+            pending = [t for t in asyncio.all_tasks(loop) if t is not main_task]
+            for t in pending:
+                t.cancel()
+            if pending:
+                loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            io.shutdown()
+            loop.run_until_complete(client.close())
+            loop.close()
+
+    drive()
+    return _print_exit_code(status)
+
+
 def _migrate_sessions(source_root: str) -> None:
     """One-time migration: move <source_root>/.tiny-agent/sessions/ into the global ~/.tiny-agent/sessions/.
 
@@ -2332,40 +2462,92 @@ def _migrate_sessions(source_root: str) -> None:
     print(f"migrated {moved} session(s) to {dst_dir} (skipped {skipped} existing); backup: {backup}")
 
 
-def main() -> None:
-    global CTX_BUDGET, MODEL, PRESSURE_RATIO
+def _parse_cli(argv: list[str]) -> dict:
+    """Parse the leading option block of argv; `--` ends options, everything after it is prompt
+    text; unknown flags are a usage error.
 
-    if "--web" in sys.argv:
-        # default is still CLI; --web switches to the local Web UI (single user, designated project)
-        import web
-        web.main([a for a in sys.argv[1:] if a != "--web"])
-        return
+    Returns {"web", "resume", "migrate", "dir_arg", "print_mode", "args"} — args is the remaining
+    prompt words. The --web pre-scan matches a standalone "--web" token anywhere before `--`, so
+    `foo --web` still dispatches to web mode (pre-existing behavior).
+    """
+    pre: list[str] = []
+    for a in argv:
+        if a == "--":
+            break
+        pre.append(a)
+    web_mode = "--web" in pre
+    if web_mode and ("-p" in pre or "--print" in pre):
+        raise SystemExit("usage: --web (interactive UI) and -p/--print (one-shot) are mutually exclusive")
 
-    args = sys.argv[1:]
+    args = list(argv)
     resume = None
     migrate = False
     dir_arg = None
-    while args and args[0].startswith("--"):
-        a = args.pop(0)
-        if a == "--resume":
-            if not args:
-                raise SystemExit("usage: tiny-agent --resume <session.jsonl>")
-            resume = args.pop(0)
-        elif a == "--dir":
-            if not args:
-                raise SystemExit("usage: tiny-agent --dir <project-dir>")
-            dir_arg = args.pop(0)
-        elif a == "--migrate-sessions":
-            migrate = True
-        else:
-            raise SystemExit(f"usage: tiny-agent [--dir <dir>] [--resume <file>] [--migrate-sessions]; unknown flag: {a}")
+    print_mode = False
+    if not web_mode:  # web dispatches in main() on the raw argv; don't re-parse its flags here
+        options = True
+        while args and options:
+            a = args[0]
+            if a == "--":
+                args.pop(0)
+                options = False
+                break
+            if a in ("-p", "--print"):
+                print_mode = True
+                args.pop(0)
+                continue
+            if not a.startswith("--"):
+                break
+            args.pop(0)
+            if a == "--resume":
+                if not args:
+                    raise SystemExit("usage: tiny-agent --resume <session.jsonl>")
+                resume = args.pop(0)
+            elif a == "--dir":
+                if not args:
+                    raise SystemExit("usage: tiny-agent --dir <project-dir>")
+                dir_arg = args.pop(0)
+            elif a == "--migrate-sessions":
+                migrate = True
+            else:
+                raise SystemExit(f"usage: tiny-agent [-p] [--dir <dir>] [--resume <file>] [--migrate-sessions] [prompt]; unknown flag: {a}")
+    return {"web": web_mode, "resume": resume, "migrate": migrate, "dir_arg": dir_arg,
+            "print_mode": print_mode, "args": args}
+
+
+def main() -> None:
+    global CTX_BUDGET, MODEL, PRESSURE_RATIO
+
+    argv = sys.argv[1:]
+    cli = _parse_cli(argv)
+    if cli["web"]:
+        # default is still CLI; --web switches to the local Web UI (single user, designated project)
+        import web
+        web.main([a for a in argv if a != "--web"])
+        return
+
+    resume = cli["resume"]
+    migrate = cli["migrate"]
+    dir_arg = cli["dir_arg"]
+    print_mode = cli["print_mode"]
+    args = cli["args"]
     if migrate:
         _migrate_sessions(os.getcwd())
         return
     project_root = os.path.abspath(dir_arg) if dir_arg else os.getcwd()
     if dir_arg:
         os.chdir(project_root)  # --dir: move the whole process into the project (AGENTS.md/tool relative paths align accordingly)
-    io = _make_terminal_io()
+
+    initial = " ".join(args)
+    print_prompt = ""
+    if print_mode:
+        print_prompt = initial.strip()
+        if not print_prompt and not sys.stdin.isatty():
+            print_prompt = sys.stdin.read().strip()
+        if not print_prompt:
+            raise SystemExit("usage: tiny-agent -p <prompt> (or pipe the prompt on stdin)")
+
+    io = PrintIO() if print_mode else _make_terminal_io()
 
     def bwrite(text: str = "", style: str = "") -> None:
         io.write(text, style)
@@ -2416,10 +2598,14 @@ def main() -> None:
     _STATUS["messages"] = len(messages)
     bwrite(f"tiny-agent | {BASE_URL} | model={MODEL} | ctx={CTX_BUDGET} | pressure={PRESSURE_RATIO:.0%}")
     if logger.path:
-        bwrite(f"session log: {logger.path}", "dim")
+        if print_mode:
+            print(f"session log: {logger.path}", file=sys.stderr)  # PrintIO drops dim lines; resumability stays discoverable
+        else:
+            bwrite(f"session log: {logger.path}", "dim")
     bwrite("Commands: /new | /resume | /paste | /compact | /skill | /status | /detect | /help | /exit(/quit) | !cmd runs a shell command")
 
-    initial = " ".join(args)
+    if print_mode:
+        raise SystemExit(_run_print_mode(client, messages, logger, io, print_prompt))
     _run_line_mode(client, messages, logger, io, sys_prompt, initial)
 
 

@@ -4,7 +4,7 @@ _SMALL_CTX_THRESHOLD = 65536   # < 64K counts as small context
 _LARGE_CTX_THRESHOLD = 262144  # >= 256K counts as large context
 
 
-def make_system_prompt(ctx_budget: int = 49152, multimodal: bool = False) -> str:
+def make_system_prompt(ctx_budget: int = 49152, multimodal: bool = False, model: str = "") -> str:
     """Build the system prompt; ctx_budget comes from llama-server probing or user config."""
     ctx = max(ctx_budget, 1)
     if ctx < _SMALL_CTX_THRESHOLD:
@@ -29,8 +29,13 @@ def make_system_prompt(ctx_budget: int = 49152, multimodal: bool = False) -> str
     else:
         vision_hint = "You cannot view or process images."
 
+    identity = "You are tiny-agent, a general-purpose agent"  # not "coding agent": skills can carry any domain (review, testing, audit, ops)
+    if model:
+        identity += f" running on the {model} LLM"  # ground truth from config; keeps self-attribution honest
+    identity += f" with a {ctx}-token context budget. You work in the current directory."
+
     return f"""\
-You are tiny-agent, a coding agent running with a {ctx}-token context budget. You work in the current directory.
+{identity}
 
 Rules:
 - Be extremely concise in chat. No preamble, no closing summaries unless asked.

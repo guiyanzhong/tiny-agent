@@ -1159,3 +1159,185 @@ def test_subagent_depth_per_session_not_global():
     s2 = agent.Session(root="/tmp/x2")
     s1.subagent_depth = 1  # s1 is already inside a sub-agent
     assert s2.subagent_depth == 0  # s2 unaffected
+
+
+# ---------- -p/--print mode ----------
+
+
+def test_print_io_routes_settled_messages(capsys):
+    """PrintIO buffers deltas; settle routes final answer → stdout, narration → stderr, drop discards."""
+    io = agent.PrintIO()
+    io.write("banner")
+    io.write("tool line", "tool")
+    io.write("ctx line", "dim")
+    io.write("warn text", "warn")
+    io.write("err text", "err")
+    io.delta("think", "reasoning")
+    io.delta("checking foo...")
+    io.settle_delta("stderr")   # round 1: narration followed by tool calls
+    io.delta("final answer")
+    io.settle_delta("stdout")   # round 2: the turn's answer
+    io.delta("snapshot text")
+    io.settle_delta("drop")     # compact snapshot: internal state, never output
+
+    out, err = capsys.readouterr()
+    assert out == "final answer"
+    assert "checking foo..." in err
+    assert "warn text" in err and "err text" in err
+    assert "banner" not in err and "tool line" not in err and "ctx line" not in err
+    assert "snapshot" not in out and "snapshot" not in err
+
+
+def test_print_io_shutdown_flushes_pending_to_stderr(capsys):
+    """Text still pending at teardown (abnormal death) is kept visible, never silently lost."""
+    io = agent.PrintIO()
+    io.delta("partial")
+    io.shutdown()
+    out, err = capsys.readouterr()
+    assert out == "" and err == "partial"
+
+
+def test_print_exit_code_mapping():
+    assert agent._print_exit_code("completed") == 0
+    assert agent._print_exit_code("interrupted") == 130
+    for status in ("error", "runaway", "max_iters", "rejected"):
+        assert agent._print_exit_code(status) == 1
+
+
+def test_print_mode_intermediate_narration_goes_to_stderr(capsys, tmp_path):
+    """With tools in the loop, stdout carries only the final answer; narration lands on stderr."""
+    open("a.txt", "w").write("AAA")
+    client = FakeClient([
+        [_content_chunk("let me look..."), _tc_chunk(0, "read_file", '{"path":"a.txt"}', "c1"), _usage_chunk()],
+        [_content_chunk("all done"), _usage_chunk()],
+    ])
+    messages = [{"role": "system", "content": "sys"}]
+    logger = agent.SessionLogger(str(tmp_path), enabled=False)
+
+    status = asyncio.run(agent._print_main(client, messages, logger, agent.PrintIO(), "go"))
+
+    assert status == "completed"
+    out, err = capsys.readouterr()
+    assert out == "all done\n"
+    assert "let me look..." in err
+    assert "AAA" not in out and "AAA" not in err  # tool output isn't narration
+
+
+def test_print_mode_subagent_output_never_reaches_stdout(capsys, tmp_path):
+    """spawn_subagent streams through the shared PrintIO: its text is process material for the
+    main agent → settles to stderr, so stdout keeps only the main agent's final answer."""
+    client = FakeClient([
+        [_tc_chunk(0, "spawn_subagent", '{"task": "dig"}', "c1"), _usage_chunk()],
+        [_content_chunk("SUBAGENT FINDING"), _usage_chunk()],
+        [_content_chunk("FINAL ANSWER"), _usage_chunk()],
+    ])
+    messages = [{"role": "system", "content": "sys"}]
+    logger = agent.SessionLogger(str(tmp_path), enabled=False)
+
+    status = asyncio.run(agent._print_main(client, messages, logger, agent.PrintIO(), "go"))
+
+    assert status == "completed"
+    out, err = capsys.readouterr()
+    assert out == "FINAL ANSWER\n"
+    assert "SUBAGENT FINDING" in err
+    assert messages[-2]["content"] == "SUBAGENT FINDING"  # still returned as the tool result
+
+
+def test_print_main_returns_completed_and_streams_only_content(capsys, tmp_path):
+    """One -p turn returns the terminal status and stdout carries only assistant content."""
+    client = FakeClient([[_reasoning_chunk("secret reasoning"), _content_chunk("answer"), _usage_chunk()]])
+    messages = [{"role": "system", "content": "sys"}]
+    logger = agent.SessionLogger(str(tmp_path), enabled=False)
+
+    status = asyncio.run(agent._print_main(client, messages, logger, agent.PrintIO(), "go"))
+
+    assert status == "completed"
+    out, err = capsys.readouterr()
+    assert out == "answer\n"
+    assert "secret reasoning" not in out
+    assert err == ""
+
+
+def test_run_turn_returns_terminal_status():
+    client = FakeClient([[_content_chunk("ok"), _usage_chunk()]])
+    messages = [{"role": "system", "content": "sys"}]
+    status = asyncio.run(agent.run_turn(client, messages, "go", io=FakeIO()))
+    assert status == "completed"
+
+
+def test_run_turn_returns_rejected_when_run_active():
+    """A second run on the same root is refused before any Run exists; history untouched."""
+    sess = agent.Session()
+    agent._ACTIVE_RUNS[sess.root] = 1
+    try:
+        client = FakeClient([[_content_chunk("ok"), _usage_chunk()]])
+        messages = [{"role": "system", "content": "sys"}]
+        status = asyncio.run(agent.run_turn(client, messages, "go", session=sess, io=FakeIO()))
+        assert status == "rejected"
+        assert len(messages) == 1
+    finally:
+        agent._ACTIVE_RUNS.pop(sess.root, None)
+
+
+def test_run_turn_returns_error_and_printio_keeps_stdout_clean(capsys):
+    """API failure: run_turn returns "error"; PrintIO carries the error on stderr, stdout stays empty."""
+    import httpx
+
+    class _ErrCompletions:
+        async def create(self, **_kw):
+            raise agent.APIError("boom", request=httpx.Request("POST", "http://x"), body=None)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=_ErrCompletions()))
+    status = asyncio.run(agent.run_turn(client, [{"role": "system", "content": "sys"}], "go", io=agent.PrintIO()))
+    assert status == "error"
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "boom" in err
+
+
+def test_run_turn_returns_interrupted_when_stream_cancelled():
+    """Cancellation raised out of the stream: run_turn records and returns "interrupted"."""
+
+    class _CancelStream:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise asyncio.CancelledError
+
+        async def close(self):
+            pass
+
+    async def _create(**_kw):
+        return _CancelStream()
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_create)))
+    status = asyncio.run(agent.run_turn(client, [{"role": "system", "content": "sys"}], "go", io=FakeIO()))
+    assert status == "interrupted"
+
+
+def test_run_turn_returns_max_iters(monkeypatch):
+    """Loop exhausting MAX_ITERS on a tool-calling model: terminal status is "max_iters"."""
+    monkeypatch.setattr(agent, "MAX_ITERS", 1)
+    client = FakeClient([[_tc_chunk(0, "read_file", '{"path":"a.txt"}', "c0"), _usage_chunk()]])
+    status = asyncio.run(agent.run_turn(client, [{"role": "system", "content": "sys"}], "go", io=FakeIO()))
+    assert status == "max_iters"
+
+
+def test_parse_cli_options_separator_and_errors():
+    cli = agent._parse_cli(["-p", "fix the bug"])
+    assert cli["print_mode"] and cli["args"] == ["fix the bug"] and not cli["web"]
+    cli = agent._parse_cli(["--dir", "/tmp", "--print", "hi"])
+    assert cli["dir_arg"] == "/tmp" and cli["print_mode"] and cli["args"] == ["hi"]
+    cli = agent._parse_cli(["--resume", "s.jsonl", "task"])
+    assert cli["resume"] == "s.jsonl" and cli["args"] == ["task"]
+    cli = agent._parse_cli(["--", "--web", "-p"])  # after -- everything is prompt text
+    assert not cli["web"] and not cli["print_mode"] and cli["args"] == ["--web", "-p"]
+    cli = agent._parse_cli(["--web"])
+    assert cli["web"]
+    with pytest.raises(SystemExit):  # --web and -p are mutually exclusive
+        agent._parse_cli(["--web", "-p", "x"])
+    with pytest.raises(SystemExit):  # unknown flag
+        agent._parse_cli(["--bogus"])
+    with pytest.raises(SystemExit):  # --resume without a value
+        agent._parse_cli(["--resume"])
