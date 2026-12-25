@@ -118,11 +118,13 @@ entries, keep the `[source: ...; added: ...]` tags, add nothing new. It skips wh
 unchanged since the last dream (sha256 stamp) or shorter than 8 lines; writes to
 `MEMORY.md.new`; runs deterministic checks (format, bounds, source tags); then a **second model**
 reviews old vs new and must answer `VERDICT: PASS` before the new file replaces the old one —
-otherwise the old one stands. Backups: `MEMORY.md.bak-<timestamp>` (last 10). Weekly is plenty —
-scheduling is cron's job:
+otherwise the old one stands. Backups: `MEMORY.md.bak-<timestamp>` (last 10). Cron does the scheduling — daily is fine:
+the script no-ops (0 tokens) when nothing changed, so a laptop that is not always on still
+gets a run on the first day it is up. (Cron does not replay missed runs; use a systemd
+timer with `Persistent=true` if you need catch-up.)
 
 ```sh
-0 4 * * 0   PATH=$HOME/.local/bin:/usr/bin:/bin $HOME/projects/tiny-agent/scripts/dream-memory.py >> $HOME/.tiny-agent/dream.log 2>&1
+0 12 * * *   PATH=$HOME/.local/bin:/usr/bin:/bin $HOME/projects/tiny-agent/scripts/dream-memory.py >> $HOME/.tiny-agent/dream.log 2>&1
 ```
 
 Models: `TA_DREAM_MODEL` (default `ZHIPU/GLM-5.4`) for the rewrite and `TA_DREAM_QA_MODEL`

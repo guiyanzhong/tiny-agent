@@ -9,10 +9,10 @@ Flow:
   5. a SECOND, different model reviews old vs new and must answer `VERDICT: PASS`;
   6. only then `os.replace(MEMORY.md.new -> MEMORY.md)`; otherwise .new is discarded.
 
-Schedule it with cron — scheduling is cron's job (weekly is plenty; the script no-ops when
-nothing changed):
+Schedule it with cron — scheduling is cron's job (the script no-ops when nothing changed,
+so a daily run costs nothing and catches the first day the machine is on):
 
-    0 4 * * 0   PATH=$HOME/.local/bin:/usr/bin:/bin $HOME/projects/tiny-agent/scripts/dream-memory.py >> $HOME/.tiny-agent/dream.log 2>&1
+    0 12 * * *   PATH=$HOME/.local/bin:/usr/bin:/bin $HOME/projects/tiny-agent/scripts/dream-memory.py >> $HOME/.tiny-agent/dream.log 2>&1
 
 Environment:
     TINY_AGENT_HOME    default ~/.tiny-agent
