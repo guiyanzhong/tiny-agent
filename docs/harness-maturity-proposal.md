@@ -289,4 +289,4 @@ surface as AGENTS.md).
 | 6 | model routing (Fusion) | not now |
 
 Nothing else is outstanding on the core side; whatever remains of "Devin-class maturity" lives
-in the upper layer (`tiny-agent-examples`).
+in the upper layer (`tiny-agent-swe`).
