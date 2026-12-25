@@ -149,7 +149,7 @@ _BASE_TOOLS_SPEC = [
         "type": "function",
         "function": {
             "name": "bash",
-            "description": "Run a bash command in the working directory. Output is truncated if large; pipe through head/tail/grep to keep it small. stdin is /dev/null — commands needing interactive input fail fast instead of hanging.",
+            "description": "Run a bash command in the working directory. Output is truncated if large; pipe through head/tail/grep to keep it small. stdin is /dev/null — commands needing interactive input fail fast instead of hanging. A command that never returns on its own (a server, a watcher) blocks until the timeout and its process tree is killed: to leave one running, detach it and redirect its output (`setsid nohup <cmd> >log 2>&1 &`), then poll the log.",
             "parameters": {
                 "type": "object",
                 "properties": {
