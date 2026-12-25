@@ -1578,6 +1578,7 @@ def main(argv=None) -> None:
         web=agent.WEB_ENABLED,
         tavily_key=agent.TAVILY_API_KEY,
     )
+    tools.set_ctx_budget(agent.CTX_BUDGET)
     client = AsyncOpenAI(base_url=agent.BASE_URL, api_key=api_key)
     app = create_app(args.root, client=client)
 

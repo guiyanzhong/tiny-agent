@@ -478,3 +478,16 @@ def test_path_escape_outside_root_allowed_but_explicit(tmp_path):
     proj.mkdir()
     out = tools.run_tool("read_file", {"path": str(outside)}, root=str(proj))
     assert "out" in out
+
+
+def test_set_ctx_budget_scales_tool_limits():
+    """A 1M-token model gets a bigger bash window / read page than a 32K local model."""
+    try:
+        tools.set_ctx_budget(49152)
+        assert tools.BASH_MAX_CHARS == 8000 and tools.READ_DEFAULT_LIMIT == 300
+        tools.set_ctx_budget(1_000_000)
+        assert tools.BASH_MAX_CHARS == 64000 and tools.READ_DEFAULT_LIMIT == 1000
+        desc = next(t for t in tools.TOOLS_SPEC if t["function"]["name"] == "read_file")
+        assert "Default 1000" in desc["function"]["parameters"]["properties"]["limit"]["description"]
+    finally:
+        tools.set_ctx_budget(49152)  # restore defaults for the other tests

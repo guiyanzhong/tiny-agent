@@ -29,6 +29,7 @@ _TAVILY_API_KEY: str | None = None
 
 # ---- truncation parameters (tune against measured prefill speed after running a bench) ----
 BASH_MAX_CHARS = 8_000       # hard budget for bash output (chars, ~2K tokens); notice and path count toward it
+                             # set_ctx_budget() scales it with the context budget
 READ_DEFAULT_LIMIT = 300     # default max lines returned by read_file
 READ_MAX_LINE_CHARS = 300    # truncation for a single over-long line
 BASH_TIMEOUT = 600           # seconds (10 min, accommodates long builds/data processing)
@@ -346,6 +347,23 @@ def _customer_write_allowed(path: str, root: str | None) -> bool:
         if full == allowed or full.startswith(allowed + os.sep):
             return True
     return False
+
+
+def set_ctx_budget(ctx_budget: int) -> None:
+    """Scale the tool-output budgets with the context budget.
+
+    A 1M-token model should not get the same 8K-char bash window as a 32K local model:
+    bash output grows to ~16% of the budget in chars (8K .. 64K), the read_file default page
+    grows too (300 .. 1000 lines). Keeps tool output proportional to what the model can hold.
+    """
+    global BASH_MAX_CHARS, READ_DEFAULT_LIMIT
+    ctx = max(int(ctx_budget or 0), 8192)
+    BASH_MAX_CHARS = min(max(8_000, ctx * 16 // 100), 64_000)
+    READ_DEFAULT_LIMIT = min(max(300, ctx // 164), 1_000)
+    for spec in TOOLS_SPEC:
+        if spec["function"]["name"] == "read_file":
+            spec["function"]["parameters"]["properties"]["limit"]["description"] = (
+                f"Max lines to return. Default {READ_DEFAULT_LIMIT}.")
 
 
 def configure(multimodal: bool = False,

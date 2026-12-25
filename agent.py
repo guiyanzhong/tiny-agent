@@ -2232,6 +2232,7 @@ async def repl_loop(client: AsyncOpenAI, messages: list, logger: SessionLogger, 
                 if _ctx is not None:
                     CTX_BUDGET = _ctx
                     PRESSURE_RATIO = _adaptive_pressure_ratio(_ctx)
+                    tools.set_ctx_budget(CTX_BUDGET)
                 if _model:
                     MODEL = _model
                 io.write(f"  detect OK: model={MODEL}  ctx={CTX_BUDGET}  pressure={PRESSURE_RATIO:.0%}")
@@ -2621,6 +2622,7 @@ def main() -> None:
         web=WEB_ENABLED,
         tavily_key=TAVILY_API_KEY,
     )
+    tools.set_ctx_budget(CTX_BUDGET)
     api_key = _env("TINY_AGENT_API_KEY", "none")
     logger = SessionLogger(TINY_AGENT_DIR, SESSION_AUTOSAVE)
     if resume:
