@@ -406,3 +406,14 @@ def test_global_memory_is_capped():
 
 def test_global_memory_absent_is_empty():
     assert agent._load_global_memory() == ""
+
+
+def test_global_memory_can_be_disabled(monkeypatch):
+    os.makedirs(agent.TINY_AGENT_DIR, exist_ok=True)
+    with open(os.path.join(agent.TINY_AGENT_DIR, "MEMORY.md"), "w") as f:
+        f.write("- secret preference [source: s1; added: 2026-12-25]\n")
+    monkeypatch.setattr(agent, "MEMORY_ENABLED", False)
+    assert agent._load_global_memory() == ""
+    prompt = agent._system_prompt()
+    assert "secret preference" not in prompt
+    assert "MEMORY.md" not in prompt

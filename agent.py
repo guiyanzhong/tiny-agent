@@ -499,6 +499,8 @@ def _load_global_memory() -> str:
     loaded in every session, in every project. Capped, so a growing memory cannot eat the
     context budget.
     """
+    if not MEMORY_ENABLED:
+        return ""
     path = os.path.join(TINY_AGENT_DIR, "MEMORY.md")
     try:
         with open(path, encoding="utf-8") as f:
@@ -592,7 +594,7 @@ def _load_skill(name: str) -> str:
 
 def _system_prompt(root: str = "") -> str:
     """Generate the system prompt from current CTX_BUDGET and vision capability, appending the skill catalog and project AGENTS.md."""
-    return (make_system_prompt(CTX_BUDGET, MULTIMODAL, MODEL) + _skill_catalog(root)
+    return (make_system_prompt(CTX_BUDGET, MULTIMODAL, MODEL, MEMORY_ENABLED) + _skill_catalog(root)
             + _load_agents_md(root) + _load_global_memory())
 
 
@@ -643,6 +645,7 @@ MODEL = _env("TINY_AGENT_MODEL", "local")
 CTX_BUDGET = int(_env("TINY_AGENT_CTX", "49152"))
 MULTIMODAL = (_env("TINY_AGENT_MULTIMODAL", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
 WEB_ENABLED = (_env("TINY_AGENT_WEB", "0") or "0").strip().lower() in ("1", "true", "yes", "on")
+MEMORY_ENABLED = (_env("TINY_AGENT_MEMORY", "1") or "1").strip().lower() in ("1", "true", "yes", "on")
 TAVILY_API_KEY = _env("TAVILY_API_KEY")
 SHOW_REASONING = (_env("TINY_AGENT_SHOW_REASONING", "1") or "1").lower() in ("1", "true", "yes")
 MAX_ITERS = int(_env("TINY_AGENT_MAX_ITERS", "200"))      # hard iteration cap per user message, backstop only (against API anomalies etc.)

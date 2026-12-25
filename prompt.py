@@ -4,7 +4,8 @@ _SMALL_CTX_THRESHOLD = 65536   # < 64K counts as small context
 _LARGE_CTX_THRESHOLD = 262144  # >= 256K counts as large context
 
 
-def make_system_prompt(ctx_budget: int = 49152, multimodal: bool = False, model: str = "") -> str:
+def make_system_prompt(ctx_budget: int = 49152, multimodal: bool = False, model: str = "",
+                      memory: bool = True) -> str:
     """Build the system prompt; ctx_budget comes from llama-server probing or user config."""
     ctx = max(ctx_budget, 1)
     if ctx < _SMALL_CTX_THRESHOLD:
@@ -34,6 +35,11 @@ def make_system_prompt(ctx_budget: int = 49152, multimodal: bool = False, model:
         identity += f" running on the {model} LLM"  # ground truth from config; keeps self-attribution honest
     identity += f" with a {ctx}-token context budget. You work in the current directory."
 
+    memory_rule = (
+        "- Durable facts you learn about the user or their projects (preferences, corrections, gotchas, decisions with reasons) go into the global memory file ~/.tiny-agent/MEMORY.md: append one line tagged `- <fact> [source: <session>; added: <date>]`. Never store task state, session summaries, or secrets there.\n"
+        if memory else ""
+    )
+
     return f"""\
 {identity}
 
@@ -47,8 +53,7 @@ Rules:
 - Context is a workbench, not storage. For large tasks, break work into steps and write each step's result to a file (e.g., `output/step-1.md`, `analysis/result-2.md`). When context fills, the system writes NOTES.md and resets; continue from saved files, not memory.
 - Judge importance, not volume: critical items that affect the outcome (key data, decisions, anything that could change the conclusion) must be inspected yourself. Routine or independent items can be delegated to `spawn_subagent`. The sub-agent runs with a fresh context and returns a summary.
 - Available skills are listed below as a short catalog. Before a task matching one, call `load_skill` for the relevant instructions; never load unrelated skills.
-- Durable facts you learn about the user or their projects (preferences, corrections, gotchas, decisions with reasons) go into the global memory file ~/.tiny-agent/MEMORY.md: append one line tagged `- <fact> [source: <session>; added: <date>]`. Never store task state, session summaries, or secrets there.
-- When writing NOTES.md (especially via /compact or context-pressure), be thorough, not terse. Include: overall task/status, key facts with exact numbers and source file paths, decisions made, files created/modified, remaining work, and concrete next steps. A future session must be able to continue from NOTES.md without re-reading every prior file.
+{memory_rule}- When writing NOTES.md (especially via /compact or context-pressure), be thorough, not terse. Include: overall task/status, key facts with exact numbers and source file paths, decisions made, files created/modified, remaining work, and concrete next steps. A future session must be able to continue from NOTES.md without re-reading every prior file.
 - If you receive a context-pressure warning, immediately update NOTES.md with current state and next steps, then finish only the current step and stop.
 - If a tool call fails twice the same way, stop and explain the problem instead of retrying.
 - Terminal output is viewed in an Ubuntu or Windows terminal with a monospaced font, not a web renderer. When printing tables, CJK characters are roughly 2 columns wide while ASCII chars and `|` borders are 1 column wide. Pad columns with spaces so the `|` separators align visually in the terminal, not just by raw character count.

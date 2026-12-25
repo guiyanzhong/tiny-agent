@@ -147,6 +147,7 @@ tiny-agent deliberately does **not** read `.env` in your project directory.
 | `TINY_AGENT_WEB` | `0` | Enable `web_search`/`web_fetch` tools |
 | `TAVILY_API_KEY` | — | Required for `web_search` |
 | `TINY_AGENT_SHOW_REASONING` | `1` | Render reasoning summaries in the terminal |
+| `TINY_AGENT_MEMORY` | `1` | Load `~/.tiny-agent/MEMORY.md` and tell the agent to append to it; `0` for clean runs (benchmarks, customer sites) |
 | `TINY_AGENT_MAX_ITERS` | `200` | Hard iteration cap per user message (backstop only) |
 
 ## Tools
