@@ -382,3 +382,27 @@ def test_agents_md_only_starter_not_loaded():
     with open(".tiny-agent/AGENTS.md", "w") as f:
         f.write(agent._AGENTS_STARTER)
     assert agent._load_agents_md() == ""
+
+
+# ---------- global memory ----------
+
+def test_global_memory_is_appended_to_system_prompt():
+    os.makedirs(agent.TINY_AGENT_DIR, exist_ok=True)
+    with open(os.path.join(agent.TINY_AGENT_DIR, "MEMORY.md"), "w") as f:
+        f.write("- prefers pytest over unittest [source: s1; added: 2026-12-25]\n")
+    out = agent._system_prompt()
+    assert "prefers pytest over unittest" in out
+    assert "MEMORY.md" in out
+
+
+def test_global_memory_is_capped():
+    os.makedirs(agent.TINY_AGENT_DIR, exist_ok=True)
+    with open(os.path.join(agent.TINY_AGENT_DIR, "MEMORY.md"), "w") as f:
+        f.write("x" * (agent.MEMORY_MAX_CHARS * 2))
+    out = agent._load_global_memory()
+    assert "truncated" in out
+    assert len(out) < agent.MEMORY_MAX_CHARS * 2
+
+
+def test_global_memory_absent_is_empty():
+    assert agent._load_global_memory() == ""

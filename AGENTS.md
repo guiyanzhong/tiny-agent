@@ -41,3 +41,4 @@ system's job (multiple processes); scheduling is the system cron's job (+ one-sh
 - `web.py` — single-file web UI (starlette + embedded HTML/JS)
 - `deliverables.py` — output file tracking
 - `tests/` — pytest; no network access required
+- `~/.tiny-agent/MEMORY.md` — user-level memory appended to every session's system prompt (capped by `MEMORY_MAX_CHARS`); `_load_global_memory()` in agent.py. Not part of the repo.

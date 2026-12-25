@@ -492,6 +492,27 @@ def _load_agents_md(root: str = "") -> str:
     return ""
 
 
+def _load_global_memory() -> str:
+    """Append the user-level memory file ~/.tiny-agent/MEMORY.md to the system prompt.
+
+    Unlike the global AGENTS.md (a fallback that a project AGENTS.md shadows), MEMORY.md is
+    loaded in every session, in every project. Capped, so a growing memory cannot eat the
+    context budget.
+    """
+    path = os.path.join(TINY_AGENT_DIR, "MEMORY.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            content = f.read().strip()
+    except OSError:
+        return ""
+    if not content:
+        return ""
+    if len(content) > MEMORY_MAX_CHARS:
+        content = content[:MEMORY_MAX_CHARS].rstrip() + (
+            f"\n… [MEMORY.md truncated at {MEMORY_MAX_CHARS} chars — consolidate it]")
+    return f"\n\nMemory from {path} (what you have learned about this user across projects):\n{content}"
+
+
 _AVAILABLE_SKILLS: dict[str, tuple[str, str, str]] = {}
 
 
@@ -571,7 +592,8 @@ def _load_skill(name: str) -> str:
 
 def _system_prompt(root: str = "") -> str:
     """Generate the system prompt from current CTX_BUDGET and vision capability, appending the skill catalog and project AGENTS.md."""
-    return make_system_prompt(CTX_BUDGET, MULTIMODAL, MODEL) + _skill_catalog(root) + _load_agents_md(root)
+    return (make_system_prompt(CTX_BUDGET, MULTIMODAL, MODEL) + _skill_catalog(root)
+            + _load_agents_md(root) + _load_global_memory())
 
 
 def _detect_server_props(base_url: str, timeout: float = 3.0) -> tuple[int | None, str | None]:
@@ -629,6 +651,7 @@ TOOL_BATCH_MAX_CHARS = int(_env("TINY_AGENT_TOOL_BATCH_MAX_CHARS", "24000"))  # 
 AUTO_COMPACT = (_env("TINY_AGENT_AUTO_COMPACT", "1") or "1").lower() in ("1", "true", "yes")
 AUTO_COMPACT_MAX_ITER = 5  # after auto-compact triggers, the model may respond at most N more times
 RESUME_MAX_CHARS = 4000   # max chars of NOTES.md auto-loaded on /new
+MEMORY_MAX_CHARS = 4000   # cap for the global ~/.tiny-agent/MEMORY.md appended to every system prompt
 SHELL_TIMEOUT = 600       # !cmd timeout (seconds), aligned with tools.BASH_TIMEOUT
 RESUME_PRINT_N = int(_env("TINY_AGENT_RESUME_PRINT", "20"))  # echo the last N messages after /resume; 0=no echo
 

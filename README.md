@@ -106,6 +106,13 @@ Exit codes: `0` completed · `130` interrupted (Ctrl+C) · `1` any other termina
 PLAN.md/NOTES.md as it works, `/compact` snapshots state into NOTES.md, and a fresh
 session resumes from it. The `recall` tool lets the agent search its own past sessions.
 
+**Global memory.** `~/.tiny-agent/MEMORY.md` is appended to the system prompt in every
+session, in every project (capped at `MEMORY_MAX_CHARS`, so it cannot eat the context
+budget). Keep it to one-line facts — preferences, corrections, gotchas, decisions —
+tagged `[source: <session>; added: <date>]`; no task state, no session summaries, no
+secrets. Unlike `~/.tiny-agent/AGENTS.md` (a fallback a project AGENTS.md shadows),
+MEMORY.md is always loaded.
+
 **Project conventions.** Drop an `AGENTS.md` in your project root (or `.tiny-agent/AGENTS.md`)
 and it's appended to the system prompt — project-specific rules, test commands,
 terminology — so you never repeat yourself.
