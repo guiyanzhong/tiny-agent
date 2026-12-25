@@ -238,3 +238,55 @@ The review is a dated record of what the reviewer said; it is not edited. Two co
 
 The review's conclusion on Q5 still stands: the ledger is rich enough, and adding fields to it
 is not worth a core change.
+
+---
+
+## 10. Revision 3 (2026-12-25)
+
+Later the same day, after another round of argument. Two conclusions changed; the core edits
+they imply are implemented in this revision. Where this section disagrees with §9, this section
+wins.
+
+### 10.1 CLI is the extension mechanism — the tool extension point is dropped
+
+A CLI can take a JSON argument, validate it, and return a non-zero exit code with an error
+message on stderr — which is what schema validation and a failed tool call give you. So
+"structured arguments" no longer argues for a first-class tool.
+
+What is genuinely tool-only is narrow: harness-internal actions that are not executables
+(asking the user, spawning a sub-agent), returning non-text content in one step, and avoiding
+the shell-quoting layer. Even an approval gate does not demand a tool registry — it can live in
+the bash layer as a policy matching a command's executable or prefix.
+
+Meanwhile a CLI has properties a tool list does not: it composes with pipes, the same command
+works for a human in a terminal, and it costs no prompt tokens until a skill mentions it —
+which matters most on the small-context models this project is built for.
+
+So the tool extension point leaves the list (was deferred in §9.1 item 4; now **dropped**).
+Criterion 1 of §9.3 does not imply a tool registry; it implies a policy on bash.
+
+### 10.2 Per-project scope is what criterion 3 actually triggered
+
+`cwd` is the key, and no new flag is needed: `--dir` already chdirs, and a session's root is
+recorded in the ledger and restored on resume. The precedent is AGENTS.md, which already
+resolves `<root>/.tiny-agent/AGENTS.md` > `<root>/AGENTS.md` > global.
+
+Skills follow that key: `<root>/.tiny-agent/skills`, with built-in < user < project on a name
+collision (the later root wins), tagged `[project]` in the catalog. A project-scoped CLI is
+just a file in the repository that a skill points at — no PATH change. The source tag is also
+the reminder that a project skill arrives with the repository (the same prompt-injection
+surface as AGENTS.md).
+
+### 10.3 The core list after this revision
+
+| # | Item | Status |
+|---|---|---|
+| 1 | `_load_skill` reports the skill's own directory | done (`10de2ee`) |
+| 2 | project-level skill root (`<root>/.tiny-agent/skills`) | done (this revision) |
+| 3 | `bash` tool description: how to leave a long-running process | done (this revision) |
+| 4 | tool extension point | dropped (§10.1) |
+| 5 | approval / permission gate | deferred — trigger: a customer-facing environment (§9.2) |
+| 6 | model routing (Fusion) | not now |
+
+Nothing else is outstanding on the core side; whatever remains of "Devin-class maturity" lives
+in the upper layer (`tiny-agent-examples`).
