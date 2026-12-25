@@ -1,6 +1,7 @@
 # Harness maturity proposal — what to borrow from Devin, and where it lives
 
-**Status:** PROPOSAL, awaiting review. Nothing here has been implemented.
+**Status:** REVIEWED — see `docs/review-harness-maturity-proposal.md` (3d76c59); premises hold.
+Nothing here has been implemented. Revised in §9 (Revision 2, 2026-12-25).
 **Written:** 2026-12-24 (UTC).
 **Code facts below are measured against `11eaf3f` (HEAD at time of writing).** Line numbers will drift.
 
@@ -151,3 +152,89 @@ Answer these; the premises matter more than the plan.
    within ten minutes of using tiny-agent, that this document does not mention.
 7. **Constitution check.** Does anything proposed here violate "one process, one session, one
    loop; parallelism is the OS's job; scheduling is cron's job"? Be specific about which line.
+
+---
+
+## 9. Revision 2 (2026-12-25)
+
+Folds in the review (`docs/review-harness-maturity-proposal.md`, 3d76c59) and the discussion
+that followed. §1–§8 are kept as written — that is the text the review answered. Where this
+section disagrees with them, this section wins.
+
+### 9.1 Verdict and order of work
+
+The review found the premises hold and the §3 classification correct; §3 stands as written.
+Two of §5's three core items are real (the extension point was deferred, not dismissed).
+Nothing has been implemented yet.
+
+Order of work — the review's recommended order, with §7's task baseline restored at position 0
+(the review's list had dropped it):
+
+0. **The task set (§7)** — 10–15 real small tasks, each with a machine-checkable definition of
+   done. Without it no later claim of "maturity went up" is testable.
+1. **core, one line**: `_load_skill` (agent.py:552) also returns the skill's own directory.
+   The path is already in hand at `_AVAILABLE_SKILLS[name][0]`; only the string is missing.
+2. **upper layer**: the five coding skills, then `insights/` (highest return, zero core change).
+3. **long-process**: one sentence in the `bash` tool description (background via
+   `setsid`/`nohup` + log redirect + poll the log) plus a `long-process` skill. Verified: `bash`
+   has no background mode — `killpg` on timeout stops the whole process tree, so a dev server
+   started the naive way dies.
+4. **tool extension point**: deferred — trigger revised in §9.3.
+5. **Fusion**: not now.
+
+### 9.2 A core gap the original §5 missed: there is no approval gate
+
+Verified: `agent.py` / `tools.py` contain no approve/confirm/permission machinery — `bash`
+runs unconditionally. On your own machine that is fine. The moment the agent works in an
+environment holding someone else's credentials or production access, "the skill promises to be
+careful" is not a control; the harness has to enforce it. This is a core item, and in
+customer-facing scenarios it arrives **before** the tool extension point — so it is deferred on
+the same reasoning as §9.3, not forgotten.
+
+### 9.3 Trigger condition, revised: from a count to a scenario
+
+The review's trigger ("≥3 CLI wrappers needing structured returns or a permission gate, or a
+second consuming program appears") is a count, and a count is the wrong shape: the same number
+means different things in different scenarios. Replace it with four scenario criteria — **when
+a real scenario meets any one of them, build the core extension**:
+
+1. **A gate the harness must enforce** — approval/permission cannot be a skill's promise.
+2. **A structured return the harness itself consumes** — control flow depends on the result,
+   rather than the result merely being handed back to the context.
+3. **Distribution across many environments** — per-customer or per-project scope, packaging,
+   versioning; not a pile of files in `~/.agents/skills`.
+4. **A long-lived connection or persistent state** — database, API session, browser; a
+   one-shot CLI call cannot express it.
+
+Until one of those is met, CLI + skill is the honest position.
+
+Two scenarios that bound the range (kept anonymous on purpose):
+
+- **A domain pack for a non-programmer practitioner** — document extraction, a domain rule
+  set, and templates. All of it is CLI + skill; heavy parsing libraries stay upper-layer per
+  `AGENTS.md`. It does **not** trigger the core extension. What it hits first is item 1 above
+  (a skill must find its own bundled scripts).
+- **Forward-deployed work at a customer site** — customer credentials and production access, a
+  different tool set per customer, customer-side scripts that also call the agent. This meets
+  criteria 1, 3 and 4 at once. It is the strongest legitimate trigger for the core extension
+  point, and it will likely hit the approval gate (§9.2) before the extension point.
+
+### 9.4 The upper layer is organized as packs from day one
+
+One pack = `skills/` + `bin/` + `install.sh` + a version. The domain pack and each customer's
+FDE pack are then the same shape, so on-site work needs no restructuring. The convention is
+cheap to set now and expensive to retrofit.
+
+### 9.5 Corrections to the review's Q5 (kept here, not in the review itself)
+
+The review is a dated record of what the reviewer said; it is not edited. Two corrections:
+
+- The `run_usage` fields are `model, steps, prompt, completion, cached, reasoning, ctx,
+  ctx_budget, estimated, dur, msg_index` (`usage_snapshot()`, agent.py:1232–1242). There is
+  **no** message-count field and no rounds field: user-message count is the number of
+  `message` events with `role == "user"`, and rounds is the number of `run_usage` events.
+- **`estimated` must be respected.** On a local model, token counts are estimates; mixing
+  estimated and reported usage into one metric makes it incomparable.
+
+The review's conclusion on Q5 still stands: the ledger is rich enough, and adding fields to it
+is not worth a core change.
