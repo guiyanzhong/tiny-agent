@@ -205,6 +205,23 @@ def test_load_skill(tmp_path):
     assert f"skill dir: {tmp_path / 'skills' / 'audit'}" in out
 
 
+def test_skill_catalog_project_root(tmp_path):
+    """Skills under <root>/.tiny-agent/skills are discovered and labelled [project]."""
+    project = str(tmp_path / "proj")
+    _mk_skill(os.path.join(project, ".tiny-agent", "skills"), "proj-skill", "project scoped skill")
+    text = agent._skill_catalog(project)
+    assert "proj-skill" in text
+    assert "[project]" in text
+    assert agent._AVAILABLE_SKILLS["proj-skill"][2] == "project"
+    assert "Loaded skill 'proj-skill' from project" in agent._load_skill("proj-skill")
+
+
+def test_skill_catalog_defaults_to_cwd(tmp_path):
+    """With no root argument the project root is the process cwd (the autouse fixture chdirs into tmp_path)."""
+    _mk_skill(str(tmp_path / ".tiny-agent" / "skills"), "cwd-skill", "cwd scoped skill")
+    assert "cwd-skill" in agent._skill_catalog()
+
+
 # ---------- SessionLogger ----------
 
 

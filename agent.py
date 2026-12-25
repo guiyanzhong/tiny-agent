@@ -529,12 +529,18 @@ def _scan_skills_dir(root: str) -> dict[str, tuple[str, str]]:
     return found
 
 
-def _skill_catalog() -> str:
-    """Scan built-in + user skills; the prompt keeps only name/description, bodies are loaded on demand via load_skill."""
+def _skill_catalog(root: str = "") -> str:
+    """Scan built-in, user, and project skills; the prompt keeps only name/description, bodies are loaded on demand via load_skill.
+
+    On a name collision the later root wins: built-in < user < project. Project skills live in
+    `<root>/.tiny-agent/skills` (root defaults to the process cwd) — the same key AGENTS.md uses.
+    """
     global _AVAILABLE_SKILLS
+    base = root or os.getcwd()
     roots = [
         ("built-in", os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")),
         ("user", os.path.expanduser("~/.agents/skills")),
+        ("project", os.path.join(base, ".tiny-agent", "skills")),
     ]
     found: dict[str, tuple[str, str, str]] = {}
     for source, root in roots:
@@ -565,7 +571,7 @@ def _load_skill(name: str) -> str:
 
 def _system_prompt(root: str = "") -> str:
     """Generate the system prompt from current CTX_BUDGET and vision capability, appending the skill catalog and project AGENTS.md."""
-    return make_system_prompt(CTX_BUDGET, MULTIMODAL, MODEL) + _skill_catalog() + _load_agents_md(root)
+    return make_system_prompt(CTX_BUDGET, MULTIMODAL, MODEL) + _skill_catalog(root) + _load_agents_md(root)
 
 
 def _detect_server_props(base_url: str, timeout: float = 3.0) -> tuple[int | None, str | None]:
