@@ -41,8 +41,8 @@ python3 -m venv .venv
 pip install -r requirements.txt
 
 # 3. Point it at your server (one-time)
-mkdir -p ~/.config/tiny-agent
-cat > ~/.config/tiny-agent/.env <<'ENVEOF'
+mkdir -p ~/.tiny-agent
+cat > ~/.tiny-agent/.env <<'ENVEOF'
 TINY_AGENT_BASE_URL=http://127.0.0.1:8080/v1
 TINY_AGENT_API_KEY=none
 ENVEOF
@@ -113,68 +113,18 @@ tagged `[source: <session>; added: <date>]`; no task state, no session summaries
 secrets. Unlike `~/.tiny-agent/AGENTS.md` (a fallback a project AGENTS.md shadows),
 MEMORY.md is always loaded.
 
-**Dreaming.** `scripts/dream-memory.py` runs one one-shot session that rewrites MEMORY.md —
-merge duplicates, drop stale entries, keep the `[source: ...; added: ...]` tags, add nothing
-new. The previous version is kept as `MEMORY.md.bak-<timestamp>` and restored if the run
-fails. Schedule it with cron (scheduling is cron's job):
+**Dreaming.** `scripts/dream-memory.py` consolidates `MEMORY.md`: merge duplicates, drop stale
+entries, keep the `[source: ...; added: ...]` tags, add nothing new. It skips when the file is
+unchanged since the last dream (sha256 stamp) or shorter than 8 lines; writes to
+`MEMORY.md.new`; runs deterministic checks (format, bounds, source tags); then a **second model**
+reviews old vs new and must answer `VERDICT: PASS` before the new file replaces the old one —
+otherwise the old one stands. Backups: `MEMORY.md.bak-<timestamp>` (last 10). Weekly is plenty —
+scheduling is cron's job:
 
 ```sh
-0 4 * * *   python3 $HOME/projects/tiny-agent/scripts/dream-memory.py >> $HOME/.tiny-agent/dream.log 2>&1
+0 4 * * 0   PATH=$HOME/.local/bin:/usr/bin:/bin $HOME/projects/tiny-agent/scripts/dream-memory.py >> $HOME/.tiny-agent/dream.log 2>&1
 ```
 
-**Project conventions.** Drop an `AGENTS.md` in your project root (or `.tiny-agent/AGENTS.md`)
-and it's appended to the system prompt — project-specific rules, test commands,
-terminology — so you never repeat yourself.
+Models: `TA_DREAM_MODEL` (default `ZHIPU/GLM-5.4`) for the rewrite and `TA_DREAM_QA_MODEL`
+(default `qwen4-max`) for the audit.
 
-**Skills.** Skills are directories with a `SKILL.md` (Agent Skills format: YAML frontmatter
-with `name`/`description`, body is instructions). The system prompt carries only the
-one-line catalog; the agent loads full instructions on demand with `load_skill`.
-Skills are discovered from `skills/` next to the installation and `~/.agents/skills/`.
-The core ships no skills — they belong to your application layer.
-
-## Configuration
-
-Environment variables, highest priority first: shell env → `~/.config/tiny-agent/.env` → defaults.
-tiny-agent deliberately does **not** read `.env` in your project directory.
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `TINY_AGENT_BASE_URL` | `http://localhost:8080/v1` | OpenAI-compatible endpoint |
-| `TINY_AGENT_MODEL` | `local` | Model name (llama-server ignores it; cloud endpoints need a real one) |
-| `TINY_AGENT_CTX` | auto-detected | Context budget in tokens (auto-probed from llama-server `/props`) |
-| `TINY_AGENT_API_KEY` | `none` | API key — reads only this, never `OPENAI_API_KEY` |
-| `TINY_AGENT_MULTIMODAL` | `0` | `1` if the model accepts image input |
-| `TINY_AGENT_WEB` | `0` | Enable `web_search`/`web_fetch` tools |
-| `TAVILY_API_KEY` | — | Required for `web_search` |
-| `TINY_AGENT_SHOW_REASONING` | `1` | Render reasoning summaries in the terminal |
-| `TINY_AGENT_MEMORY` | `1` | Load `~/.tiny-agent/MEMORY.md` and tell the agent to append to it; `0` for clean runs (benchmarks, customer sites) |
-| `TINY_AGENT_MAX_ITERS` | `200` | Hard iteration cap per user message (backstop only) |
-
-## Tools
-
-`bash` · `read_file` · `write_file` · `edit_file` — the UNIX quartet, with strict
-character budgets and spill-to-disk paging. Plus `view_image` (multimodal models),
-`web_search`/`web_fetch` (opt-in), `load_skill`, `spawn_subagent`, and `recall`.
-
-Read-only tool calls in one batch run in parallel; any write makes the batch serial.
-Bash runs with stdin closed — interactive commands fail fast instead of hanging.
-
-Deliberately **not** built in: PDF/Office extraction, OCR, or any domain-specific
-machinery. The agent already knows how to `pip install` and write a thirty-line
-script — specialized tooling belongs in skills and your application layer, not the core.
-
-## Development
-
-```bash
-pip install -r requirements.txt
-python3 -m pytest tests/ -q
-```
-
-Layout: `agent.py` (loop/CLI/sessions) · `tools.py` (tool implementations + truncation) ·
-`prompt.py` (system prompt) · `web.py` (single-file web UI, embedded HTML, no framework) ·
-`deliverables.py` (output file tracking) · `tests/` (pytest, no network).
-
-## License
-
-Apache-2.0. Vendor assets under `web_assets/` (KaTeX, mermaid) are MIT-licensed;
-see `web_assets/README.md`.

@@ -7,7 +7,7 @@ Usage:
   python agent.py -p "fix the bug in foo.py"  # non-interactive: print the response and exit
   python agent.py --print < prompt.txt       # same, prompt read from stdin
 
-Config priority: environment variables > ~/.config/tiny-agent/.env > code defaults.
+Config priority: environment variables > ~/.tiny-agent/.env > code defaults.
 It never reads .env from the working directory (the project you cd into) or the repo root, avoiding pollution.
 Example variables for .env:
   TINY_AGENT_BASE_URL=http://192.168.1.10:8080/v1
@@ -123,7 +123,7 @@ import deliverables
 import tools
 
 
-# config priority: shell env > ~/.config/tiny-agent/.env > code defaults
+# config priority: shell env > ~/.tiny-agent/.env > code defaults
 _CONFIG: dict[str, str] = {}
 
 
@@ -154,13 +154,20 @@ def _parse_env_file(path: str) -> dict[str, str]:
 
 
 def _load_all_envs() -> None:
-    """Load ~/.config/tiny-agent/.env without overriding shell environment variables.
+    """Load the user-level .env without overriding shell environment variables.
 
-    Note: it never reads .env from the user's working directory (cwd) or repo root, avoiding other projects' config.
+    Read order: $TINY_AGENT_HOME/.env (default ~/.tiny-agent/.env — next to sessions/ and MEMORY.md),
+    then the legacy ~/.config/tiny-agent/.env. Never reads .env from the working directory or the
+    repo root, avoiding other projects' config.
     """
     global _CONFIG
-    home = os.path.expanduser("~")
-    _CONFIG = _parse_env_file(os.path.join(home, ".config", "tiny-agent", ".env"))
+    base = os.path.expanduser(os.environ.get("TINY_AGENT_HOME") or "~/.tiny-agent")
+    legacy = os.path.join(os.path.expanduser("~"), ".config", "tiny-agent", ".env")
+    for path in (os.path.join(base, ".env"), legacy):
+        if os.path.isfile(path):
+            _CONFIG = _parse_env_file(path)
+            return
+    _CONFIG = {}
 
 
 def _env(key: str, default: str | None = None) -> str | None:
