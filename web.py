@@ -367,11 +367,13 @@ def create_app(root: str, client=None, system_prompt: str | None = None,
             _meta, msgs = agent.SessionLogger.load(path)
         except (OSError, ValueError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+        meta_root = os.path.abspath(_meta["root"]) if isinstance(_meta, dict) and _meta.get("root") else ""
         if not msgs or (msgs[0] or {}).get("role") != "system":
-            msgs = [{"role": "system", "content": agent._system_prompt()}] + list(msgs)
+            # build against the session's own root — the server cwd may be a different project
+            msgs = [{"role": "system", "content": agent._system_prompt(meta_root)}] + list(msgs)
         ns = _swap_session(msgs, adopt_path=path)
-        if isinstance(_meta, dict) and _meta.get("root"):
-            ns.root = os.path.abspath(_meta["root"])  # the session carries its working directory; restore it
+        if meta_root:
+            ns.root = meta_root  # the session carries its working directory; restore it
         return JSONResponse({"ok": True, "messages": len(ns.messages), "name": name})
 
     async def api_sessions(request):

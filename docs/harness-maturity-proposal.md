@@ -263,12 +263,16 @@ works for a human in a terminal, and it costs no prompt tokens until a skill men
 which matters most on the small-context models this project is built for.
 
 So the tool extension point leaves the list (was deferred in §9.1 item 4; now **dropped**).
-Criterion 1 of §9.3 does not imply a tool registry; it implies a policy on bash.
+Criterion 1 of §9.3 does not imply a tool registry; it implies a policy on bash. Criterion 4 (a
+long-lived connection or persistent state) is the one case still pointing at something real: the
+upper layer owns a local daemon with a CLI front-end — a process of its own, still not a core tool
+registry.
 
 ### 10.2 Per-project scope is what criterion 3 actually triggered
 
 `cwd` is the key, and no new flag is needed: `--dir` already chdirs, and a session's root is
-recorded in the ledger and restored on resume. The precedent is AGENTS.md, which already
+recorded in the ledger and restored into the session metadata on resume (it does not chdir
+or rescan). The precedent is AGENTS.md, which already
 resolves `<root>/.tiny-agent/AGENTS.md` > `<root>/AGENTS.md` > global.
 
 Skills follow that key: `<root>/.tiny-agent/skills`, with built-in < user < project on a name
@@ -276,6 +280,12 @@ collision (the later root wins), tagged `[project]` in the catalog. A project-sc
 just a file in the repository that a skill points at — no PATH change. The source tag is also
 the reminder that a project skill arrives with the repository (the same prompt-injection
 surface as AGENTS.md).
+
+Known limitation, recorded with its trigger: `_AVAILABLE_SKILLS` is one module-level table. With a
+root-keyed catalog, a process serving sessions from different roots — or a resume that lands in a
+different directory — can read the *last* rebuilt catalog rather than its own. Thread the root
+through tool dispatch (or re-scan at `load_skill`) when multi-root web sessions or cross-dir
+resume become a real workflow; not before.
 
 ### 10.3 The core list after this revision
 
@@ -289,4 +299,6 @@ surface as AGENTS.md).
 | 6 | model routing (Fusion) | not now |
 
 Nothing else is outstanding on the core side; whatever remains of "Devin-class maturity" lives
-in the upper layer (`tiny-agent-swe`).
+in the upper layer (`tiny-agent-swe`, which supersedes the §6 working name `tiny-agent-workbench`).
+§9.1 item 0 — the task baseline — is not a core item: it lives in `tiny-agent-swe`, built but not
+yet scored.

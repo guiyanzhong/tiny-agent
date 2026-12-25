@@ -543,8 +543,8 @@ def _skill_catalog(root: str = "") -> str:
         ("project", os.path.join(base, ".tiny-agent", "skills")),
     ]
     found: dict[str, tuple[str, str, str]] = {}
-    for source, root in roots:
-        for name, (path, description) in _scan_skills_dir(root).items():
+    for source, skill_root in roots:
+        for name, (path, description) in _scan_skills_dir(skill_root).items():
             found[name] = (path, description, source)
     _AVAILABLE_SKILLS = found  # atomic replacement: completer iteration can race with the repl
     if not _AVAILABLE_SKILLS:
