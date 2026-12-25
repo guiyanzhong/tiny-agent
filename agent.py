@@ -560,7 +560,7 @@ def _load_skill(name: str) -> str:
             content = f.read().strip()
     except OSError as e:
         return f"Error: cannot load skill {name!r}: {e}"
-    return f"Loaded skill {name!r} from {source}:\n\n{content}"
+    return f"Loaded skill {name!r} from {source} (skill dir: {os.path.dirname(path)}):\n\n{content}"
 
 
 def _system_prompt(root: str = "") -> str:

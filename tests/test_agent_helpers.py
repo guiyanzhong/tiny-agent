@@ -202,6 +202,7 @@ def test_load_skill(tmp_path):
     assert "Error: unknown skill" in agent._load_skill("nope")
     out = agent._load_skill("audit")
     assert "Loaded skill 'audit'" in out and "# body" in out
+    assert f"skill dir: {tmp_path / 'skills' / 'audit'}" in out
 
 
 # ---------- SessionLogger ----------
