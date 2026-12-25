@@ -113,6 +113,15 @@ tagged `[source: <session>; added: <date>]`; no task state, no session summaries
 secrets. Unlike `~/.tiny-agent/AGENTS.md` (a fallback a project AGENTS.md shadows),
 MEMORY.md is always loaded.
 
+**Dreaming.** `scripts/dream-memory.py` runs one one-shot session that rewrites MEMORY.md —
+merge duplicates, drop stale entries, keep the `[source: ...; added: ...]` tags, add nothing
+new. The previous version is kept as `MEMORY.md.bak-<timestamp>` and restored if the run
+fails. Schedule it with cron (scheduling is cron's job):
+
+```sh
+0 4 * * *   python3 $HOME/projects/tiny-agent/scripts/dream-memory.py >> $HOME/.tiny-agent/dream.log 2>&1
+```
+
 **Project conventions.** Drop an `AGENTS.md` in your project root (or `.tiny-agent/AGENTS.md`)
 and it's appended to the system prompt — project-specific rules, test commands,
 terminology — so you never repeat yourself.
