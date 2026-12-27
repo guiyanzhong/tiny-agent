@@ -230,7 +230,7 @@ func newPrintIOBuffer() (*printIO, *bytes.Buffer, *bytes.Buffer) {
 func runGoTurn(t *testing.T, client ChatClient) *Session {
 	t.Helper()
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
 	return sess
 }
@@ -254,10 +254,10 @@ func rolesOf(msgs []Message) []string {
 }
 
 func contentOfAny(m Message) string {
-	if s, ok := m.Content.(string); ok {
-		return s
+	if len(m.Content.Parts) > 0 {
+		return m.Content.PlainText()
 	}
-	return ""
+	return m.Content.Text
 }
 
 func equalStrings(a, b []string) bool {

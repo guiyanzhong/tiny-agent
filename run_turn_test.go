@@ -144,24 +144,17 @@ func TestViewImageMultimodalReturnsContentParts(t *testing.T) {
 	)
 	sess := runGoTurn(t, client)
 	toolMsg := messageByRole(sess.Messages, "tool")[0]
-	parts, ok := asParts(toolMsg.Content)
-	if !ok {
-		t.Fatalf("tool content should be content parts: %v", toolMsg.Content)
-	}
+	parts := toolMsg.Content.Parts
 	kinds := map[string]bool{}
 	for _, p := range parts {
-		pm, _ := p.(map[string]any)
-		if k, ok := pm["type"].(string); ok {
-			kinds[k] = true
-		}
+		kinds[p.Type] = true
 	}
 	if !kinds["text"] || !kinds["image_url"] {
 		t.Fatalf("kinds: %v", kinds)
 	}
 	for _, p := range parts {
-		if pm, _ := p.(map[string]any); pm["type"] == "image_url" {
-			url := pm["image_url"].(map[string]any)["url"].(string)
-			if !strings.HasPrefix(url, "data:image/") {
+		if p.Type == "image_url" {
+			if url := p.ImageURL.URL; !strings.HasPrefix(url, "data:image/") {
 				t.Fatalf("url: %q", url)
 			}
 		}
@@ -222,7 +215,7 @@ func TestManualCompactOmitsTools(t *testing.T) {
 	t.Chdir(t.TempDir())
 	client := newFakeClient([]*Chunk{contentChunk("SNAPSHOT\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)})
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if client.Call(0).Tools != nil {
 		t.Fatalf("compact iteration must send no tools")
@@ -239,7 +232,7 @@ func TestCompactEmptyReplyRetries(t *testing.T) {
 		[]*Chunk{contentChunk("SNAPSHOT-2\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)},
 	)
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); !strings.Contains(got, "SNAPSHOT-2") {
 		t.Fatalf("NOTES.md: %q", got)
@@ -255,7 +248,7 @@ func TestCompactLengthTruncationPreservesPreviousNotes(t *testing.T) {
 	io := newFakeIO()
 	client := newFakeClient([]*Chunk{contentChunkFinish("PARTIAL", "length"), usageChunk(100, 10)})
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, io, true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
 		t.Fatalf("NOTES.md overwritten: %q", got)
@@ -272,7 +265,7 @@ func TestCompactMissingFinishWithCompletionMarkerIsCompatible(t *testing.T) {
 	t.Chdir(t.TempDir())
 	client := newFakeClient([]*Chunk{contentChunk("SNAPSHOT-no-finish\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)})
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); !strings.Contains(got, "SNAPSHOT-no-finish") {
 		t.Fatalf("NOTES.md: %q", got)
@@ -286,7 +279,7 @@ func TestCompactMissingFinishWithoutMarkerPreservesPreviousNotes(t *testing.T) {
 	mustWrite(t, "NOTES.md", "GOOD-SNAPSHOT")
 	client := newFakeClient([]*Chunk{contentChunk("PARTIAL-NO-MARKER"), usageChunk(100, 10)})
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
 		t.Fatalf("NOTES.md: %q", got)
@@ -303,7 +296,7 @@ func TestCompactEmptyReplyExhaustionPreservesPreviousNotes(t *testing.T) {
 	mustWrite(t, "NOTES.md", "GOOD-SNAPSHOT")
 	client := newFakeClient([]*Chunk{contentChunk(""), usageChunk(100, 10)})
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
 		t.Fatalf("NOTES.md: %q", got)
@@ -321,7 +314,7 @@ func TestCompactWriteFailurePreservesPreviousNotes(t *testing.T) {
 	io := newFakeIO()
 	client := newFakeClient([]*Chunk{contentChunk("NEW-SNAPSHOT\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)})
 	sess := NewSession(dir)
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, io, true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
 		t.Fatalf("NOTES.md: %q", got)
@@ -341,7 +334,7 @@ func TestCompactStreamErrorPreservesPreviousNotes(t *testing.T) {
 		return nil, &apiError{kind: "APIError", msg: "stream interrupted"}
 	}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
 		t.Fatalf("NOTES.md: %q", got)
@@ -414,7 +407,7 @@ func TestNewReportsNotesRestoreOnlyWhenNotesExist(t *testing.T) {
 	t.Chdir(t.TempDir())
 	logger := &SessionLogger{Dir: dir, Enabled: false}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	io1 := newFakeIO()
 	replLoop(nil, sess, io1, newFakeReplInput("/new", "/exit"), "sys")
@@ -441,7 +434,7 @@ func TestLLMErrorPreservesStatus(t *testing.T) {
 		return nil, &apiError{kind: "APIError", msg: "boom 500"}
 	}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
 	if STATUS.PromptTokens != 4321 {
 		t.Fatalf("status zeroed: %d", STATUS.PromptTokens)
@@ -464,7 +457,7 @@ func TestSteerInjectedAtIterationBoundary(t *testing.T) {
 		[]*Chunk{contentChunk("done."), usageChunk(100, 10)},
 	)
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	msgs := sess.Messages
 	if !equalStrings(rolesOf(msgs), []string{"system", "user", "assistant", "tool", "user", "assistant"}) {
@@ -501,7 +494,7 @@ func TestTailSteerContinuesRun(t *testing.T) {
 		io: io,
 	}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	msgs := sess.Messages
 	if !equalStrings(rolesOf(msgs), []string{"system", "user", "assistant", "user", "assistant"}) {
@@ -524,7 +517,7 @@ func TestSteerDrainedAtRunEnd(t *testing.T) {
 		return nil, &apiError{kind: "APIError", msg: "cancelled"}
 	}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	last := sess.Messages[len(sess.Messages)-1]
 	if contentOfAny(last) != "先别动了" {
@@ -621,7 +614,7 @@ func TestCancelMidStreamInterrupts(t *testing.T) {
 		return &cancelOnSecondNextStream{cancel: cancel, chunks: []*Chunk{contentChunk("partial "), contentChunk("rest")}}, nil
 	}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(ctx, client, sess, "go", newFakeIO(), false)
 	if !equalStrings(rolesOf(sess.Messages), []string{"system", "user"}) {
 		t.Fatalf("half-written assistant message must be discarded: %v", rolesOf(sess.Messages))
@@ -792,11 +785,11 @@ func tcWithArgs(id string) ToolCall {
 
 func TestRepairMissingReceiptsInsertsUnknownMarker(t *testing.T) {
 	msgs := []Message{
-		{Role: "system", Content: "s"},
-		{Role: "user", Content: "u"},
-		{Role: "assistant", Content: nil, ToolCalls: []ToolCall{tcWithArgs("c0"), tcWithArgs("c1")}},
-		{Role: "tool", ToolCallID: "c0", Content: "Wrote w.txt"},
-		{Role: "user", Content: "next"},
+		{Role: "system", Content: TextContent("s")},
+		{Role: "user", Content: TextContent("u")},
+		{Role: "assistant", ToolCalls: []ToolCall{tcWithArgs("c0"), tcWithArgs("c1")}},
+		{Role: "tool", ToolCallID: "c0", Content: TextContent("Wrote w.txt")},
+		{Role: "user", Content: TextContent("next")},
 	}
 	out, n := repairMissingReceipts(msgs)
 	if n != 1 {
@@ -817,8 +810,8 @@ func TestRepairMissingReceiptsInsertsUnknownMarker(t *testing.T) {
 
 func TestRepairMissingReceiptsCompleteBatchIsNoop(t *testing.T) {
 	msgs := []Message{
-		{Role: "assistant", Content: nil, ToolCalls: []ToolCall{tcWithArgs("c0")}},
-		{Role: "tool", ToolCallID: "c0", Content: "ok"},
+		{Role: "assistant", ToolCalls: []ToolCall{tcWithArgs("c0")}},
+		{Role: "tool", ToolCallID: "c0", Content: TextContent("ok")},
 	}
 	out, n := repairMissingReceipts(msgs)
 	if n != 0 || len(out) != 2 {
@@ -828,7 +821,7 @@ func TestRepairMissingReceiptsCompleteBatchIsNoop(t *testing.T) {
 
 func TestRepairMissingReceiptsHandlesCrashBeforeAnyReceipt(t *testing.T) {
 	msgs := []Message{
-		{Role: "assistant", Content: nil, ToolCalls: []ToolCall{tcWithArgs("c0"), tcWithArgs("c1")}},
+		{Role: "assistant", ToolCalls: []ToolCall{tcWithArgs("c0"), tcWithArgs("c1")}},
 	}
 	out, n := repairMissingReceipts(msgs)
 	if n != 2 {
@@ -874,7 +867,7 @@ func TestResumeMarksUnknownToolResults(t *testing.T) {
 	}
 	logger := &SessionLogger{Dir: t.TempDir(), Enabled: false}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	io := newFakeIO()
 	replLoop(nil, sess, io, newFakeReplInput("/resume "+path, "/exit"), "sys")
@@ -891,12 +884,12 @@ func TestBrokenHistoryToolArgsFixedInSendViewOnly(t *testing.T) {
 	client := newFakeClient([]*Chunk{contentChunk("ok"), usageChunk(100, 10)})
 	sess := NewSession("")
 	sess.Messages = []Message{
-		{Role: "system", Content: "sys"},
-		{Role: "assistant", Content: nil, ToolCalls: []ToolCall{{
+		{Role: "system", Content: TextContent("sys")},
+		{Role: "assistant", ToolCalls: []ToolCall{{
 			ID: "c1", Type: "function",
 			Function: ToolCallFunction{Name: "write_file", Arguments: broken},
 		}}},
-		{Role: "tool", ToolCallID: "c1", Content: "err"},
+		{Role: "tool", ToolCallID: "c1", Content: TextContent("err")},
 	}
 	RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
 	if sess.Messages[1].ToolCalls[0].Function.Arguments != broken {
@@ -906,7 +899,7 @@ func TestBrokenHistoryToolArgsFixedInSendViewOnly(t *testing.T) {
 	if sent[1].ToolCalls[0].Function.Arguments != "{}" {
 		t.Fatalf("send view not repaired: %q", sent[1].ToolCalls[0].Function.Arguments)
 	}
-	clean := []Message{{Role: "system", Content: "sys"}}
+	clean := []Message{{Role: "system", Content: TextContent("sys")}}
 	view := fixedHistoryView(clean, newFakeIO())
 	if &view[0] != &clean[0] {
 		t.Fatalf("clean history should be returned zero-copy")
@@ -923,7 +916,7 @@ func TestLoggerWriteFailureIsVisible(t *testing.T) {
 	io := newFakeIO()
 	client := newFakeClient([]*Chunk{contentChunk("hi"), usageChunk(100, 10)})
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	if !io.hasLine("not persisted") {
@@ -1018,7 +1011,7 @@ func TestZeroUsageFallsBackToEstimate(t *testing.T) {
 	io := newFakeIO()
 	client := newFakeClient([]*Chunk{contentChunk("hi")}) // no usage chunk
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	var ctxLines []string
 	for _, l := range io.lines {
@@ -1056,7 +1049,7 @@ func TestPressureUsesEstimateWhenUsageMissing(t *testing.T) {
 	)
 	io := newFakeIO()
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	if !io.hasLine("context pressure") && !io.hasLine("compact") {
 		t.Fatalf("pressure path not triggered: %v", io.lines)
@@ -1080,7 +1073,7 @@ func TestSteerWithImageBuildsMultimodalMessage(t *testing.T) {
 		[]*Chunk{contentChunk("done."), usageChunk(100, 10)},
 	)
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	var steerMsg *Message
 	for i := range sess.Messages {
@@ -1092,13 +1085,10 @@ func TestSteerWithImageBuildsMultimodalMessage(t *testing.T) {
 	if steerMsg == nil {
 		t.Fatalf("steer message not found")
 	}
-	parts, ok := asParts(steerMsg.Content)
-	if !ok {
-		t.Fatalf("steer message should be multimodal parts")
-	}
+	parts := steerMsg.Content.Parts
 	hasRef := false
 	for _, p := range parts {
-		if pm, _ := p.(map[string]any); pm["type"] == "image_ref" {
+		if p.Type == "image_ref" {
 			hasRef = true
 		}
 	}
@@ -1108,13 +1098,10 @@ func TestSteerWithImageBuildsMultimodalMessage(t *testing.T) {
 	lastReq := client.Call(client.NumCalls() - 1)
 	foundURL := false
 	for _, m := range lastReq.Messages {
-		if parts, ok := asParts(m.Content); ok {
-			for _, p := range parts {
-				if pm, _ := p.(map[string]any); pm["type"] == "image_url" {
-					url := pm["image_url"].(map[string]any)["url"].(string)
-					if strings.HasPrefix(url, "data:image/") {
-						foundURL = true
-					}
+		for _, p := range m.Content.Parts {
+			if p.Type == "image_url" {
+				if strings.HasPrefix(p.ImageURL.URL, "data:image/") {
+					foundURL = true
 				}
 			}
 		}
@@ -1150,7 +1137,7 @@ func TestNewRebuildsSystemPromptAtSessionBoundary(t *testing.T) {
 	logger := &SessionLogger{Dir: dir, Enabled: true}
 	logger.Start("PROMPT-V1", "")
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "PROMPT-V1"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("PROMPT-V1")}}
 	sess.Logger = logger
 	MODEL = "MODEL-AFTER-DETECT"
 	io := newFakeIO()
@@ -1462,7 +1449,7 @@ func TestPrintModeIntermediateNarrationGoesToStderr(t *testing.T) {
 	pio, out, errb := newPrintIOBuffer()
 	logger := &SessionLogger{Dir: t.TempDir(), Enabled: false}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	status := RunTurn(context.Background(), client, sess, "go", pio, false)
 	if status != "completed" {
@@ -1489,7 +1476,7 @@ func TestPrintModeSubagentOutputNeverReachesStdout(t *testing.T) {
 	pio, out, errb := newPrintIOBuffer()
 	logger := &SessionLogger{Dir: t.TempDir(), Enabled: false}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	status := RunTurn(context.Background(), client, sess, "go", pio, false)
 	if status != "completed" {
@@ -1512,7 +1499,7 @@ func TestPrintMainReturnsCompletedAndStreamsOnlyContent(t *testing.T) {
 	pio, out, errb := newPrintIOBuffer()
 	logger := &SessionLogger{Dir: t.TempDir(), Enabled: false}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	status := RunTurn(context.Background(), client, sess, "go", pio, false)
 	if status != "completed" {
@@ -1533,7 +1520,7 @@ func TestRunTurnReturnsTerminalStatus(t *testing.T) {
 	t.Chdir(t.TempDir())
 	client := newFakeClient([]*Chunk{contentChunk("ok"), usageChunk(100, 10)})
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	status := RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
 	if status != "completed" {
 		t.Fatalf("status = %s", status)
@@ -1563,7 +1550,7 @@ func TestRunTurnReturnsErrorAndPrintIOKeepsStdoutClean(t *testing.T) {
 	}
 	pio, out, errb := newPrintIOBuffer()
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	status := RunTurn(context.Background(), client, sess, "go", pio, false)
 	if status != "error" {
 		t.Fatalf("status = %s", status)
@@ -1595,7 +1582,7 @@ func TestRunTurnReturnsInterruptedWhenStreamCancelled(t *testing.T) {
 		return &cancelImmediatelyStream{cancel: cancel}, nil
 	}
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	status := RunTurn(ctx, client, sess, "go", newFakeIO(), false)
 	if status != "interrupted" {
 		t.Fatalf("status = %s", status)
@@ -1608,7 +1595,7 @@ func TestRunTurnReturnsMaxIters(t *testing.T) {
 	MAX_ITERS = 1
 	client := newFakeClient([]*Chunk{tcChunk(0, "read_file", `{"path":"a.txt"}`, "c0"), usageChunk(100, 10)})
 	sess := NewSession("")
-	sess.Messages = []Message{{Role: "system", Content: "sys"}}
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	status := RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
 	if status != "max_iters" {
 		t.Fatalf("status = %s", status)

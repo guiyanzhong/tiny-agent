@@ -270,17 +270,17 @@ func echoMessages(msgs []Message, lastN int, out IO, injectedIndexes map[int]boo
 			flushRun()
 			items = append(items, item{kind: "system", msg: m})
 		case "user":
-			text, _, _ := parseContentParts(m.Content)
+			text, _, _ := m.Content.parseParts()
 			if injectedIndexes[index] || isInjectedText(text) {
 				continue
 			}
-			if contentDisplay(m.Content) == "" {
+			if m.Content.display() == "" {
 				continue
 			}
 			flushRun()
 			items = append(items, item{kind: "user", msg: m})
 		case "assistant":
-			c := contentString(m.Content)
+			c := m.Content.Text
 			if c != "" && strings.TrimSpace(c) != "" {
 				flushRun()
 				items = append(items, item{kind: "agent", msg: m})
@@ -349,7 +349,7 @@ func echoMessages(msgs []Message, lastN int, out IO, injectedIndexes map[int]boo
 	for _, it := range items[start:] {
 		switch it.kind {
 		case "system":
-			out.Write(fmt.Sprintf("  [system prompt: %d chars]", runeLen(contentString(it.msg.Content))), "dim")
+			out.Write(fmt.Sprintf("  [system prompt: %d chars]", runeLen(it.msg.Content.Text)), "dim")
 		case "noise":
 			suffix := "s"
 			if len(it.names) == 1 {
@@ -357,9 +357,9 @@ func echoMessages(msgs []Message, lastN int, out IO, injectedIndexes map[int]boo
 			}
 			out.Write(fmt.Sprintf("  → %d tool call%s (%s)", len(it.names), suffix, fmtNames(it.names)), "tool")
 		case "user":
-			out.Write(fmt.Sprintf("  you> %s", clip(contentDisplay(it.msg.Content), 200)), "user")
+			out.Write(fmt.Sprintf("  you> %s", clip(it.msg.Content.display(), 200)), "user")
 		case "agent":
-			out.Write(fmt.Sprintf("  agent> %s", clip(contentString(it.msg.Content), 300)), "agent")
+			out.Write(fmt.Sprintf("  agent> %s", clip(it.msg.Content.Text, 300)), "agent")
 		}
 	}
 }
@@ -698,7 +698,7 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 				out.Write(fmt.Sprintf("  [%s]", loaded), "")
 				continue
 			}
-			msg := Message{Role: "user", Content: "User explicitly activated a skill.\n\n" + loaded}
+			msg := Message{Role: "user", Content: TextContent("User explicitly activated a skill.\n\n" + loaded)}
 			session.Messages = append(session.Messages, msg)
 			if session.Logger != nil {
 				session.Logger.Message(msg, true)
@@ -794,7 +794,7 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 		if userInput == "/new" {
 			wd, _ := os.Getwd()
 			newPrompt := systemPrompt(wd)
-			session.Messages = []Message{{Role: "system", Content: newPrompt}}
+			session.Messages = []Message{{Role: "system", Content: TextContent(newPrompt)}}
 			session.Logger.Start(newPrompt, wd)
 			STATUS.PromptTokens = 0
 			STATUS.CachedTokens = 0
@@ -808,8 +808,8 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 				}
 				if notes != "" {
 					notes = trimNotesForResume(notes, resumeMaxChars)
-					msg := Message{Role: "user", Content: "We are resuming in a fresh session. The previous state is summarized below. " +
-						"Continue from where we left off and execute the next concrete step.\n\n--- " + notesPath + " ---\n" + notes}
+					msg := Message{Role: "user", Content: TextContent("We are resuming in a fresh session. The previous state is summarized below. " +
+						"Continue from where we left off and execute the next concrete step.\n\n--- " + notesPath + " ---\n" + notes)}
 					session.Messages = append(session.Messages, msg)
 					session.Logger.Message(msg, true)
 					STATUS.Messages = len(session.Messages)

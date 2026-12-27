@@ -363,9 +363,9 @@ func TestSessionLoggerRoundtrip(t *testing.T) {
 	dir := t.TempDir()
 	log := &SessionLogger{Dir: dir, Enabled: true}
 	log.Start("sys prompt", "")
-	log.Message(Message{Role: "user", Content: "真实问题"}, false)
+	log.Message(Message{Role: "user", Content: TextContent("真实问题")}, false)
 	assistant := Message{
-		Role: "assistant", Content: "回答", Reasoning: "思考",
+		Role: "assistant", Content: TextContent("回答"), Reasoning: "思考",
 		ReasoningDetails: []any{map[string]any{"type": "reasoning.text", "text": "思考", "signature": "sig"}},
 	}
 	log.Message(assistant, false)
@@ -389,11 +389,11 @@ func TestSessionLoggerMultimodalPreviewAndLoad(t *testing.T) {
 	dir, _ := os.Getwd()
 	log := &SessionLogger{Dir: dir, Enabled: true}
 	log.Start("sys prompt", "")
-	imageOnly := []any{map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AA"}}}
-	mixed := []any{
-		map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,BB"}},
-		map[string]any{"type": "text", "text": "看图核对"},
-	}
+	imageOnly := PartsContent(ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:image/png;base64,AA"}})
+	mixed := PartsContent(
+		ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:image/png;base64,BB"}},
+		ContentPart{Type: "text", Text: "看图核对"},
+	)
 	log.Message(Message{Role: "user", Content: imageOnly}, false)
 	_, msgs := log.Load(log.Path)
 	if jsonString(msgs[len(msgs)-1].Content) != jsonString(imageOnly) {
@@ -418,10 +418,10 @@ func TestMultimodalSessionSurvivesEmptyCleanup(t *testing.T) {
 	dir := t.TempDir()
 	log := &SessionLogger{Dir: dir, Enabled: true}
 	log.Start("sys", "")
-	log.Message(Message{Role: "user", Content: []any{
-		map[string]any{"type": "text", "text": ""},
-		map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AA"}},
-	}}, false)
+	log.Message(Message{Role: "user", Content: PartsContent(
+		ContentPart{Type: "text"},
+		ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:image/png;base64,AA"}},
+	)}, false)
 	old := time.Now().Add(-8 * 24 * time.Hour)
 	_ = os.Chtimes(log.Path, old, old)
 	removed, _ := log.Cleanup(dir, 30, 7, "")
@@ -460,7 +460,7 @@ func TestInjectedUserMessageDoesNotCountAsRealInput(t *testing.T) {
 	dir := t.TempDir()
 	log := &SessionLogger{Dir: dir, Enabled: true}
 	log.Start("sys", "")
-	log.Message(Message{Role: "user", Content: "Continue from summary"}, true)
+	log.Message(Message{Role: "user", Content: TextContent("Continue from summary")}, true)
 	if got := log.Preview(log.Path, 70); got != "" {
 		t.Fatalf("preview: %q", got)
 	}
@@ -476,14 +476,14 @@ func TestInjectedUserMessageDoesNotCountAsRealInput(t *testing.T) {
 func TestEchoMessagesMultimodalAndInjected(t *testing.T) {
 	io := newFakeIO()
 	msgs := []Message{
-		{Role: "system", Content: "sys"},
-		{Role: "user", Content: []any{
-			map[string]any{"type": "text", "text": "先图后文"},
-			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AA"}},
-			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,BB"}},
-		}},
-		{Role: "user", Content: "We are resuming in a fresh session. The previous state is summarized below."},
-		{Role: "assistant", Content: "回答"},
+		{Role: "system", Content: TextContent("sys")},
+		{Role: "user", Content: PartsContent(
+			ContentPart{Type: "text", Text: "先图后文"},
+			ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:image/png;base64,AA"}},
+			ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:image/png;base64,BB"}},
+		)},
+		{Role: "user", Content: TextContent("We are resuming in a fresh session. The previous state is summarized below.")},
+		{Role: "assistant", Content: TextContent("回答")},
 	}
 	echoMessages(msgs, 10, io, nil)
 	joined := strings.Join(io.lines, "\n")
@@ -503,7 +503,7 @@ func TestSessionCleanup(t *testing.T) {
 	dirB := filepath.Join(t.TempDir(), "b")
 	log := &SessionLogger{Dir: dirA, Enabled: true}
 	log.Start("sys", "")
-	log.Message(Message{Role: "user", Content: "有内容"}, false)
+	log.Message(Message{Role: "user", Content: TextContent("有内容")}, false)
 	empty := &SessionLogger{Dir: dirB, Enabled: true}
 	empty.Start("sys", "")
 	if err := os.MkdirAll(filepath.Join(dirA, "sessions"), 0o755); err != nil {

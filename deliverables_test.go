@@ -234,25 +234,20 @@ func TestUserImageStoredAsRefNotInline(t *testing.T) {
 	img := filepath.Join(root, "photo.png")
 	makeTestPNG(t, img)
 	msg := buildUserMessage("看这 photo.png", root)
-	parts, ok := asParts(msg.Content)
-	if !ok {
-		t.Fatalf("expected multimodal content parts: %v", msg.Content)
-	}
-	var imgPart map[string]any
+	parts := msg.Content.Parts
+	var ref *ImageRef
 	for _, p := range parts {
-		if pm, ok := p.(map[string]any); ok && pm["type"] == "image_ref" {
-			imgPart = pm
+		if p.Type == "image_ref" {
+			ref = p.ImageRef
 		}
 	}
-	if imgPart == nil {
+	if ref == nil {
 		t.Fatalf("should store as image_ref: %v", parts)
 	}
-	ref := imgPart["image_ref"].(map[string]any)
-	refPath, _ := ref["path"].(string)
-	if !strings.Contains(refPath, ".tiny-agent") || !strings.Contains(refPath, "attachments") {
-		t.Fatalf("stored path: %q", refPath)
+	if !strings.Contains(ref.Path, ".tiny-agent") || !strings.Contains(ref.Path, "attachments") {
+		t.Fatalf("stored path: %q", ref.Path)
 	}
-	if _, err := os.Stat(refPath); err != nil {
+	if _, err := os.Stat(ref.Path); err != nil {
 		t.Fatalf("stored attachment missing: %v", err)
 	}
 	if strings.Contains(jsonString(msg), "data:image") {
@@ -265,34 +260,33 @@ func TestSendViewExpandsImageRefToDataURL(t *testing.T) {
 	root, _ := os.Getwd()
 	stored := filepath.Join(root, ".tiny-agent", "attachments", "x.png")
 	makeTestPNG(t, stored)
-	msg := Message{Role: "user", Content: []any{
-		map[string]any{"type": "text", "text": "hi"},
-		map[string]any{"type": "image_ref", "image_ref": map[string]any{"path": stored, "mime": "image/png"}},
-	}}
+	msg := Message{Role: "user", Content: PartsContent(
+		ContentPart{Type: "text", Text: "hi"},
+		ContentPart{Type: "image_ref", ImageRef: &ImageRef{Path: stored, Mime: "image/png"}},
+	)}
 	view := fixedHistoryView([]Message{msg}, newFakeIO())
-	parts := view[0].Content.([]any)
+	parts := view[0].Content.Parts
 	var url string
 	for _, p := range parts {
-		if pm, ok := p.(map[string]any); ok && pm["type"] == "image_url" {
-			url = pm["image_url"].(map[string]any)["url"].(string)
+		if p.Type == "image_url" {
+			url = p.ImageURL.URL
 		}
 	}
 	if !strings.HasPrefix(url, "data:image/png;base64,") {
 		t.Fatalf("expanded url: %q", url)
 	}
-	orig := msg.Content.([]any)[1].(map[string]any)
-	if orig["type"] != "image_ref" {
+	if orig := msg.Content.Parts[1]; orig.Type != "image_ref" {
 		t.Fatalf("original object mutated")
 	}
 }
 
 func TestOldLogInlineDataURLStillLoads(t *testing.T) {
-	msg := Message{Role: "user", Content: []any{
-		map[string]any{"type": "text", "text": "old"},
-		map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,aGVsbG8="}},
-	}}
+	msg := Message{Role: "user", Content: PartsContent(
+		ContentPart{Type: "text", Text: "old"},
+		ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:image/png;base64,aGVsbG8="}},
+	)}
 	view := fixedHistoryView([]Message{msg}, newFakeIO())
-	if view[0].Content.([]any)[1].(map[string]any)["type"] != "image_url" {
+	if view[0].Content.Parts[1].Type != "image_url" {
 		t.Fatalf("legacy inline data URL should pass through")
 	}
 	echoMessages([]Message{msg}, 5, newFakeIO(), nil) // must not crash
@@ -300,9 +294,9 @@ func TestOldLogInlineDataURLStillLoads(t *testing.T) {
 
 func TestMissingAttachmentFileVisibleNotCrash(t *testing.T) {
 	miss := filepath.Join(t.TempDir(), "nope.png")
-	msg := Message{Role: "user", Content: []any{
-		map[string]any{"type": "image_ref", "image_ref": map[string]any{"path": miss, "mime": "image/png"}},
-	}}
+	msg := Message{Role: "user", Content: PartsContent(
+		ContentPart{Type: "image_ref", ImageRef: &ImageRef{Path: miss, Mime: "image/png"}},
+	)}
 	view := fixedHistoryView([]Message{msg}, newFakeIO())
 	rendered := jsonString(view[0].Content)
 	if !strings.Contains(rendered, "nope.png") && !strings.Contains(strings.ToLower(rendered), "missing") {

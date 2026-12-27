@@ -243,9 +243,9 @@ func viewImage(imagePath, root string) any {
 	if err != nil {
 		return fmt.Sprintf("Error: cannot read image: %v", err)
 	}
-	return []any{
-		map[string]any{"type": "text", "text": "Image file: " + path},
-		map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURL}},
+	return []ContentPart{
+		{Type: "text", Text: "Image file: " + path},
+		{Type: "image_url", ImageURL: &ImageURL{URL: dataURL}},
 	}
 }
 
@@ -1130,41 +1130,25 @@ func sessionsHome() string {
 	return filepath.Join(home, "sessions")
 }
 
-// msgText converts message content to plain text (str or parts list).
-func msgText(content any) string {
-	switch c := content.(type) {
-	case string:
-		return c
-	case []any:
-		parts := []string{}
-		for _, p := range c {
-			m, ok := p.(map[string]any)
-			if !ok {
-				continue
-			}
-			if m["type"] == "text" {
-				if t, ok := m["text"].(string); ok {
-					parts = append(parts, t)
-				} else {
-					parts = append(parts, "")
-				}
-			}
-		}
-		return strings.Join(parts, "\n")
-	case []map[string]any:
-		parts := []string{}
-		for _, m := range c {
-			if m["type"] == "text" {
-				if t, ok := m["text"].(string); ok {
-					parts = append(parts, t)
-				} else {
-					parts = append(parts, "")
-				}
-			}
-		}
-		return strings.Join(parts, "\n")
+// sessionEvent is the read-side shape of one session JSONL event line (typed decode for recall).
+type sessionEvent struct {
+	Type     string   `json:"type"`
+	Root     string   `json:"root"` // meta lines carry the session's project root
+	Injected bool     `json:"injected"`
+	Message  *Message `json:"message"`
+}
+
+// decodeSessionEvent decodes one JSONL line into the typed event shape; false = skip.
+func decodeSessionEvent(line string) (sessionEvent, bool) {
+	var ev sessionEvent
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return ev, false
 	}
-	return ""
+	if err := json.Unmarshal([]byte(line), &ev); err != nil {
+		return ev, false
+	}
+	return ev, true
 }
 
 func jsonlLines(path string) []string {
@@ -1272,21 +1256,17 @@ func recall(args map[string]any, root string) string {
 			mtime := f.mt.Format("01-02 15:04")
 			rootTag, firstAsk := "", ""
 			for _, line := range jsonlLines(f.path) {
-				ev, ok := decodeEventLine(line)
+				ev, ok := decodeSessionEvent(line)
 				if !ok {
 					continue
 				}
-				if ev["type"] == "meta" && rootTag == "" {
-					rootTag = strOf(ev["root"])
+				if ev.Type == "meta" && rootTag == "" {
+					rootTag = ev.Root
 				}
-				if ev["type"] == "message" {
-					if m, ok := ev["message"].(map[string]any); ok {
-						if m["role"] == "user" && firstAsk == "" && !truthy(ev["injected"]) {
-							ask := strings.Join(strings.Fields(msgText(m["content"])), " ")
-							firstAsk = runeTrunc(ask, 80)
-							break
-						}
-					}
+				if ev.Type == "message" && ev.Message != nil && ev.Message.Role == "user" && firstAsk == "" && !ev.Injected {
+					ask := strings.Join(strings.Fields(ev.Message.Content.PlainText()), " ")
+					firstAsk = runeTrunc(ask, 80)
+					break
 				}
 			}
 			if rootTag == "" {
@@ -1310,22 +1290,22 @@ func recall(args map[string]any, root string) string {
 		for _, f := range files {
 			lines := jsonlLines(f.path)
 			for i, line := range lines {
-				ev, ok := decodeEventLine(line)
+				ev, ok := decodeSessionEvent(line)
 				if !ok {
 					continue
 				}
-				if ev["type"] != "message" || truthy(ev["injected"]) {
+				if ev.Type != "message" || ev.Injected {
 					continue
 				}
-				m, _ := ev["message"].(map[string]any)
+				m := ev.Message
 				if m == nil {
 					continue
 				}
-				role, _ := m["role"].(string)
+				role := m.Role
 				if role != "user" && role != "assistant" {
 					continue
 				}
-				text := msgText(m["content"])
+				text := m.Content.PlainText()
 				textR := []rune(text)
 				lowerR := []rune(strings.ToLower(text))
 				pos := indexRunes(lowerR, qRunes)
@@ -1375,47 +1355,42 @@ func recall(args map[string]any, root string) string {
 		shown := []string{}
 		full := []string{}
 		for i, line := range jsonlLines(path) {
-			ev, ok := decodeEventLine(line)
+			ev, ok := decodeSessionEvent(line)
 			if !ok {
 				continue
 			}
-			if ev["type"] != "message" || truthy(ev["injected"]) {
+			if ev.Type != "message" || ev.Injected {
 				continue
 			}
-			m, _ := ev["message"].(map[string]any)
+			m := ev.Message
 			if m == nil {
 				continue
 			}
-			role, _ := m["role"].(string)
+			role := m.Role
 			var seg string
 			switch role {
 			case "user":
-				t := strings.TrimSpace(msgText(m["content"]))
+				t := strings.TrimSpace(m.Content.PlainText())
 				if t == "" {
 					continue
 				}
 				seg = fmt.Sprintf("[%d] USER: %s", i, runeTrunc(t, perMsg))
 			case "assistant":
 				segs := []string{}
-				if tcs, ok := m["tool_calls"].([]any); ok {
-					for _, tc := range tcs {
-						tcm, _ := tc.(map[string]any)
-						fn, _ := tcm["function"].(map[string]any)
-						fnName, _ := fn["name"].(string)
-						if fnName == "" {
-							fnName = "?"
-						}
-						argsStr, _ := fn["arguments"].(string)
-						segs = append(segs, fmt.Sprintf("[%d]   → %s(%s)", i, fnName, runeTrunc(argsStr, 120)))
+				for _, tc := range m.ToolCalls {
+					fnName := tc.Function.Name
+					if fnName == "" {
+						fnName = "?"
 					}
+					segs = append(segs, fmt.Sprintf("[%d]   → %s(%s)", i, fnName, runeTrunc(tc.Function.Arguments, 120)))
 				}
-				t := strings.TrimSpace(msgText(m["content"]))
+				t := strings.TrimSpace(m.Content.PlainText())
 				if t != "" {
 					segs = append(segs, fmt.Sprintf("[%d] ASSISTANT: %s", i, runeTrunc(t, perMsg)))
 				}
 				if includeReasoning {
-					if rc, _ := m["reasoning_content"].(string); rc != "" {
-						segs = append(segs, fmt.Sprintf("[%d]   (thought) %s", i, runeTrunc(rc, perMsg)))
+					if m.ReasoningContent != "" {
+						segs = append(segs, fmt.Sprintf("[%d]   (thought) %s", i, runeTrunc(m.ReasoningContent, perMsg)))
 					}
 				}
 				if len(segs) == 0 {

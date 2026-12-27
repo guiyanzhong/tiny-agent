@@ -13,8 +13,8 @@ func mkRecallSession(t *testing.T, root, ask, reply string) string {
 	t.Helper()
 	logger := &SessionLogger{Dir: TINY_AGENT_DIR, Enabled: true}
 	logger.Start("sys", root)
-	logger.Message(Message{Role: "user", Content: ask}, false)
-	logger.Message(Message{Role: "assistant", Content: reply}, false)
+	logger.Message(Message{Role: "user", Content: TextContent(ask)}, false)
+	logger.Message(Message{Role: "assistant", Content: TextContent(reply)}, false)
 	return filepath.Base(logger.Path)
 }
 
@@ -70,8 +70,8 @@ func TestRecallReadDigestIncludesToolCallsWhenPresent(t *testing.T) {
 	isolateHome(t)
 	logger := &SessionLogger{Dir: TINY_AGENT_DIR, Enabled: true}
 	logger.Start("sys", filepath.Join(t.TempDir(), "projA"))
-	logger.Message(Message{Role: "user", Content: "write it"}, false)
-	logger.Message(Message{Role: "assistant", Content: "", ToolCalls: []ToolCall{{
+	logger.Message(Message{Role: "user", Content: TextContent("write it")}, false)
+	logger.Message(Message{Role: "assistant", Content: TextContent(""), ToolCalls: []ToolCall{{
 		ID: "c1", Type: "function",
 		Function: ToolCallFunction{Name: "write_file", Arguments: `{"path": "a.txt", "content": "AAA"}`},
 	}}}, false)
@@ -99,8 +99,8 @@ func TestRecallReadBigSessionOverflows(t *testing.T) {
 	logger.Start("sys", proj)
 	big := strings.Repeat("x", 300)
 	for i := 0; i < 40; i++ {
-		logger.Message(Message{Role: "user", Content: big}, false)
-		logger.Message(Message{Role: "assistant", Content: big}, false)
+		logger.Message(Message{Role: "user", Content: TextContent(big)}, false)
+		logger.Message(Message{Role: "assistant", Content: TextContent(big)}, false)
 	}
 	name := filepath.Base(logger.Path)
 	out := RunTool(context.Background(), "recall", map[string]any{"mode": "read", "name": name}, proj)

@@ -42,80 +42,6 @@ const agentsStarter = "# AGENTS.md for tiny-agent\n\n" +
 	"Edit this file to add project-specific instructions.\n" +
 	"It is loaded on startup and appended to the system prompt.\n"
 
-// asParts normalizes a content-parts list ([]any of map[string]any, or []map[string]any).
-func asParts(content any) ([]any, bool) {
-	switch c := content.(type) {
-	case []any:
-		return c, true
-	case []map[string]any:
-		out := make([]any, len(c))
-		for i := range c {
-			out[i] = c[i]
-		}
-		return out, true
-	}
-	return nil, false
-}
-
-// parseContentParts normalizes a string or OpenAI parts into (text, image count, structure-recognizable).
-func parseContentParts(content any) (string, int, bool) {
-	if s, ok := content.(string); ok {
-		return s, 0, true
-	}
-	parts, ok := asParts(content)
-	if !ok {
-		return "", 0, false
-	}
-	texts := []string{}
-	images := 0
-	known := true
-	for _, part := range parts {
-		pm, ok := part.(map[string]any)
-		if !ok {
-			known = false
-			continue
-		}
-		kind, _ := pm["type"].(string)
-		if kind == "text" || kind == "input_text" {
-			if t, ok := pm["text"].(string); ok {
-				texts = append(texts, t)
-			} else {
-				known = false
-			}
-		} else if kind == "image_url" || kind == "input_image" || kind == "image_ref" {
-			images++
-		} else if _, has := pm["image_url"]; has {
-			images++
-		} else if _, has := pm["image_ref"]; has {
-			images++
-		} else {
-			known = false
-		}
-	}
-	return strings.Join(texts, "\n"), images, known
-}
-
-// contentDisplay is the unified display form of user content; pure images render as "images × N".
-func contentDisplay(content any) string {
-	text, images, _ := parseContentParts(content)
-	text = strings.TrimSpace(text)
-	if text != "" && images > 0 {
-		return fmt.Sprintf("%s [images × %d]", text, images)
-	}
-	if images > 0 {
-		return fmt.Sprintf("images × %d", images)
-	}
-	return text
-}
-
-// contentString returns the plain-string form of a message content ("" for non-strings).
-func contentString(content any) string {
-	if s, ok := content.(string); ok {
-		return s
-	}
-	return ""
-}
-
 // isInjectedText recognizes mechanical injections by their fixed prefixes (legacy-log compatibility).
 func isInjectedText(text string) bool {
 	return strings.HasPrefix(text, "We are resuming in a fresh session") ||
@@ -231,7 +157,7 @@ func (l *SessionLogger) Start(systemPrompt, root string) {
 	l.writeObj(meta)
 	l.writeObj(map[string]any{
 		"type":    "message",
-		"message": Message{Role: "system", Content: systemPrompt},
+		"message": Message{Role: "system", Content: TextContent(systemPrompt)},
 	})
 }
 
@@ -320,7 +246,7 @@ func scanSessionFile(path string, maxLen int) (string, string) {
 		if m.Role != "user" {
 			continue
 		}
-		text, _, known := parseContentParts(m.Content)
+		text, _, known := m.Content.parseParts()
 		if ev.Injected || isInjectedText(text) {
 			continue
 		}
@@ -328,7 +254,7 @@ func scanSessionFile(path string, maxLen int) (string, string) {
 			damaged = true
 			continue
 		}
-		display := contentDisplay(m.Content)
+		display := m.Content.display()
 		if display != "" {
 			topic := strings.Join(strings.Fields(display), " ")
 			if runeLen(topic) > maxLen {
@@ -802,9 +728,9 @@ func repairMissingReceipts(messages []Message) ([]Message, int) {
 				ins = append(ins, Message{
 					Role:       "tool",
 					ToolCallID: id,
-					Content: "Error: result unknown — the process exited before this tool call was " +
+					Content: TextContent("Error: result unknown — the process exited before this tool call was " +
 						"acknowledged. Verify side effects first (whether the file/command took effect); " +
-						"do not assume success, and do not blindly replay write operations.",
+						"do not assume success, and do not blindly replay write operations."),
 				})
 			}
 			rest := append([]Message{}, messages[j:]...)

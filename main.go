@@ -224,12 +224,12 @@ func main() {
 		session.Logger = logger
 		session.Status = STATUS
 		if len(restored) > 0 {
-			sysPrompt = contentString(restored[0].Content)
+			sysPrompt = restored[0].Content.Text
 		}
 	} else {
 		sysPrompt = systemPrompt(projectRoot)
 		session = NewSession(projectRoot)
-		session.Messages = []Message{{Role: "system", Content: sysPrompt}}
+		session.Messages = []Message{{Role: "system", Content: TextContent(sysPrompt)}}
 		session.Logger = logger
 		session.Status = STATUS
 		logger.Start(sysPrompt, projectRoot)

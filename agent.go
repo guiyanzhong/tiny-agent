@@ -153,7 +153,7 @@ func stepErrorMsg(err error, out IO) Message {
 		errText = runeTrunc(errText, 300) + "…"
 	}
 	out.Write(fmt.Sprintf("  [LLM error: %s]", errText), "err")
-	return Message{Role: "assistant", Content: "Error: " + errText}
+	return Message{Role: "assistant", Content: TextContent("Error: " + errText)}
 }
 
 func isOpenRouterEndpoint() bool {
@@ -302,7 +302,7 @@ func streamStep(ctx context.Context, client ChatClient, messages []Message, out 
 
 	msg := Message{Role: "assistant"}
 	if content != "" {
-		msg.Content = content
+		msg.Content = TextContent(content)
 	}
 	if len(reasoningDetails) > 0 && isOpenRouterEndpoint() {
 		msg.ReasoningDetails = reasoningDetails
@@ -342,13 +342,10 @@ func streamStep(ctx context.Context, client ChatClient, messages []Message, out 
 
 // expandImagesInMessage replaces image_ref parts with image_url data URLs; missing files degrade to a text marker.
 func expandImagesInMessage(m Message) (Message, bool) {
-	parts, ok := asParts(m.Content)
-	if !ok {
-		return m, false
-	}
+	parts := m.Content.Parts
 	hasRef := false
 	for _, p := range parts {
-		if pm, ok := p.(map[string]any); ok && pm["type"] == "image_ref" {
+		if p.Type == "image_ref" {
 			hasRef = true
 			break
 		}
@@ -356,27 +353,28 @@ func expandImagesInMessage(m Message) (Message, bool) {
 	if !hasRef {
 		return m, false
 	}
-	newParts := make([]any, 0, len(parts))
+	newParts := make([]ContentPart, 0, len(parts))
 	for _, p := range parts {
-		pm, ok := p.(map[string]any)
-		if !ok || pm["type"] != "image_ref" {
+		if p.Type != "image_ref" {
 			newParts = append(newParts, p)
 			continue
 		}
-		ref, _ := pm["image_ref"].(map[string]any)
-		stored, _ := ref["path"].(string)
+		stored := ""
+		if p.ImageRef != nil {
+			stored = p.ImageRef.Path
+		}
 		dataURL, err := ImageDataURL(stored, 1536)
 		if err != nil {
-			newParts = append(newParts, map[string]any{
-				"type": "text",
-				"text": fmt.Sprintf("[attachment missing: %s (%v); image content unavailable — confirm with the user first]", stored, err),
+			newParts = append(newParts, ContentPart{
+				Type: "text",
+				Text: fmt.Sprintf("[attachment missing: %s (%v); image content unavailable — confirm with the user first]", stored, err),
 			})
 			continue
 		}
-		newParts = append(newParts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": dataURL}})
+		newParts = append(newParts, ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: dataURL}})
 	}
 	nm := m
-	nm.Content = newParts
+	nm.Content = PartsContent(newParts...)
 	return nm, true
 }
 
@@ -469,17 +467,17 @@ func storeAttachment(path, root string) (string, error) {
 func buildUserMessage(userInput, root string) Message {
 	imagePaths := ExtractImagePaths(userInput)
 	if len(imagePaths) == 0 {
-		return Message{Role: "user", Content: userInput}
+		return Message{Role: "user", Content: TextContent(userInput)}
 	}
 	if MULTIMODAL {
-		content := []any{map[string]any{"type": "text", "text": userInput}}
+		parts := []ContentPart{{Type: "text", Text: userInput}}
 		for _, pair := range imagePaths {
 			path := pair[1]
 			if root != "" {
 				if stored, err := storeAttachment(path, root); err == nil && stored != "" {
-					content = append(content, map[string]any{
-						"type":      "image_ref",
-						"image_ref": map[string]any{"path": stored, "mime": "image/png", "source": path},
+					parts = append(parts, ContentPart{
+						Type:     "image_ref",
+						ImageRef: &ImageRef{Path: stored, Mime: "image/png", Source: path},
 					})
 					continue
 				}
@@ -488,13 +486,14 @@ func buildUserMessage(userInput, root string) Message {
 			if err != nil {
 				dataURL = ""
 			}
-			content = append(content, map[string]any{
-				"type": "image_url", "image_url": map[string]any{"url": dataURL},
+			parts = append(parts, ContentPart{
+				Type:     "image_url",
+				ImageURL: &ImageURL{URL: dataURL},
 			})
 		}
-		return Message{Role: "user", Content: content}
+		return Message{Role: "user", Content: PartsContent(parts...)}
 	}
-	return Message{Role: "user", Content: userInput}
+	return Message{Role: "user", Content: TextContent(userInput)}
 }
 
 // ---------- compact / pressure helpers ----------
@@ -534,22 +533,13 @@ func estimateTokens(messages []Message) int {
 	total := 0
 	for _, m := range messages {
 		total += 4
-		switch c := m.Content.(type) {
-		case string:
-			total += runeLen(c)/3 + 1
-		case []any:
-			for _, p := range c {
-				pm, ok := p.(map[string]any)
-				if !ok {
-					continue
-				}
-				switch pm["type"] {
+		if len(m.Content.Parts) == 0 {
+			total += runeLen(m.Content.Text)/3 + 1
+		} else {
+			for _, p := range m.Content.Parts {
+				switch p.Type {
 				case "text":
-					if s, ok := pm["text"].(string); ok {
-						total += runeLen(s)/3 + 1
-					} else {
-						total += 1
-					}
+					total += runeLen(p.Text)/3 + 1
 				case "image_url", "image_ref":
 					total += 1100 // rough visual token estimate
 				}
@@ -566,18 +556,27 @@ func resultSize(r any) int {
 	switch v := r.(type) {
 	case string:
 		return runeLen(v)
-	case []any:
+	case []ContentPart:
 		total := 0
 		for _, p := range v {
-			if pm, ok := p.(map[string]any); ok && pm["type"] == "text" {
-				if s, ok := pm["text"].(string); ok {
-					total += runeLen(s)
-				}
+			if p.Type == "text" {
+				total += runeLen(p.Text)
 			}
 		}
 		return total
 	}
 	return 0
+}
+
+// contentFromResult converts a tool result to message content (string / parts / none).
+func contentFromResult(r any) Content {
+	switch v := r.(type) {
+	case string:
+		return TextContent(v)
+	case []ContentPart:
+		return PartsContent(v...)
+	}
+	return Content{}
 }
 
 // enforceBatchBudget shortens the longest results not yet in history when a whole batch overflows.
@@ -1078,7 +1077,7 @@ func runToolCalls(ctx context.Context, client ChatClient, tcs []ToolCall, repeat
 	}
 	results = enforceBatchBudget(results, out, root)
 	for i, p := range parsed {
-		appendResult(Message{Role: "tool", ToolCallID: p.id, Content: results[i]})
+		appendResult(Message{Role: "tool", ToolCallID: p.id, Content: contentFromResult(results[i])})
 	}
 	if interrupted {
 		return "interrupted"
@@ -1128,11 +1127,11 @@ func spawnSubagent(ctx context.Context, client ChatClient, task, contextStr stri
 	subSys := "You are a sub-agent for a larger task. Complete the assigned sub-task " +
 		"and return a concise summary of results. Do not ask questions. " +
 		"Use tools to gather information, then provide the final result."
-	subMsgs := []Message{{Role: "system", Content: subSys}}
+	subMsgs := []Message{{Role: "system", Content: TextContent(subSys)}}
 	if contextStr != "" {
-		subMsgs = append(subMsgs, Message{Role: "user", Content: "Context:\n" + contextStr})
+		subMsgs = append(subMsgs, Message{Role: "user", Content: TextContent("Context:\n" + contextStr)})
 	}
-	subMsgs = append(subMsgs, Message{Role: "user", Content: task})
+	subMsgs = append(subMsgs, Message{Role: "user", Content: TextContent(task)})
 	repeatCounts := map[string]int{}
 	appendSub := func(m Message) { subMsgs = append(subMsgs, m) }
 	for i := 0; i < 30; i++ {
@@ -1143,7 +1142,7 @@ func spawnSubagent(ctx context.Context, client ChatClient, task, contextStr stri
 		}
 		subMsgs = append(subMsgs, res.Msg)
 		if len(res.Msg.ToolCalls) == 0 {
-			if s, ok := res.Msg.Content.(string); ok && s != "" {
+			if s := res.Msg.Content.Text; s != "" {
 				return s, false
 			}
 			return "(no content)", false
@@ -1245,7 +1244,7 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 			// API error (already printed by streamStep): pseudo Error messages don't enter the session
 			if compacting {
 				out.SettleDelta("drop")
-				appendMsg(Message{Role: "user", Content: "The previous request failed. " + compactRetryPrompt}, true)
+				appendMsg(Message{Role: "user", Content: TextContent("The previous request failed. " + compactRetryPrompt)}, true)
 				continue
 			}
 			out.SettleDelta("stderr")
@@ -1313,7 +1312,7 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 
 		if compacting {
 			out.SettleDelta("drop")
-			content := contentString(res.Msg.Content)
+			content := res.Msg.Content.Text
 			problem := snapshotFinishProblem(content, res.FinishReason)
 			if problem == "" {
 				result := RunTool(ctx, "write_file", map[string]any{"path": "NOTES.md", "content": content}, session.Root)
@@ -1329,13 +1328,13 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 				return terminal
 			}
 			out.Write(fmt.Sprintf("  [incomplete snapshot: %s; retrying]", problem), "warn")
-			appendMsg(Message{Role: "user", Content: compactRetryPrompt}, true)
+			appendMsg(Message{Role: "user", Content: TextContent(compactRetryPrompt)}, true)
 			continue
 		}
 
 		if res.FinishReason == "length" && len(res.Msg.ToolCalls) > 0 {
 			for _, tc := range res.Msg.ToolCalls {
-				appendMsg(Message{Role: "tool", ToolCallID: tc.ID, Content: "Error: model output truncated; tool call not executed."}, false)
+				appendMsg(Message{Role: "tool", ToolCallID: tc.ID, Content: TextContent("Error: model output truncated; tool call not executed.")}, false)
 			}
 			out.Write("  [model output truncated; tool call not executed; protocol repaired, control returned]", "warn")
 			out.SettleDelta("stderr")
@@ -1377,11 +1376,11 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 		if session.CtxBudget > 0 && float64(projected)/float64(session.CtxBudget) >= PRESSURE_RATIO && !pressureWarned && !compacting {
 			if AUTO_COMPACT {
 				compacting = true
-				appendMsg(Message{Role: "user", Content: compactPrompt}, true)
+				appendMsg(Message{Role: "user", Content: TextContent(compactPrompt)}, true)
 				out.Write("  [context pressure: auto-compact triggered, state will be written to NOTES.md]", "warn")
 			} else {
 				pressureWarned = true
-				appendMsg(Message{Role: "user", Content: contextPressureMsg}, true)
+				appendMsg(Message{Role: "user", Content: TextContent(contextPressureMsg)}, true)
 				out.Write("  [context pressure warning injected]", "warn")
 			}
 		}

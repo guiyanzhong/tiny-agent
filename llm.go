@@ -31,7 +31,7 @@ type ToolCall struct {
 // Message is one conversation message (wire format and session-ledger format).
 type Message struct {
 	Role             string     `json:"role"`
-	Content          any        `json:"content"` // string, []any content parts, or nil
+	Content          Content    `json:"content"` // text, content parts, or null when empty
 	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string     `json:"tool_call_id,omitempty"`
 	ReasoningContent string     `json:"reasoning_content,omitempty"`
