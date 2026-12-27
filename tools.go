@@ -37,22 +37,8 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-// multimodal config, set by agent calling ConfigureTools()
-var toolsMultimodal = false
-
-// customer mode state; managed by EnableCustomerMode/DisableCustomerMode
-var (
-	toolsCustomerMode       = false
-	toolsCustomerSpecBackup []ToolSpec
-	tavilyAPIKey            string
-)
-
 // ---- truncation parameters (tune against measured prefill speed after running a bench) ----
-var (
-	BASH_MAX_CHARS     = 8000 // hard budget for bash output (chars, ~2K tokens); notice and path count toward it
-	READ_DEFAULT_LIMIT = 300  // default max lines returned by read_file
-	BASH_TIMEOUT       = 600 * time.Second
-)
+// (the numeric budgets live in Config: BashMaxChars / ReadDefaultLimit / BashTimeout)
 
 const (
 	READ_MAX_LINE_CHARS = 300 // truncation for a single over-long line
@@ -234,8 +220,8 @@ func ImageDataURL(imagePath string, maxSize int) (string, error) {
 }
 
 // viewImage: multimodal image viewing — return image_url content parts for the main model to read directly.
-func viewImage(imagePath, root string) any {
-	if !toolsMultimodal {
+func viewImage(cfg *Config, imagePath, root string) any {
+	if !cfg.Multimodal {
 		return "Error: view_image requires a multimodal model."
 	}
 	path := resolvePath(imagePath, root)
@@ -278,7 +264,7 @@ type ToolSpec struct {
 	Function FunctionSpec `json:"function"`
 }
 
-func baseToolsSpec() []ToolSpec {
+func baseToolsSpec(readDefault int) []ToolSpec {
 	return []ToolSpec{
 		{
 			Type: "function",
@@ -305,7 +291,7 @@ func baseToolsSpec() []ToolSpec {
 					Properties: map[string]ParamProp{
 						"path":        {Type: "string", Description: "File path, relative to working directory."},
 						"offset":      {Type: "integer", Description: "1-based line number to start from. Default 1."},
-						"limit":       {Type: "integer", Description: fmt.Sprintf("Max lines to return. Default %d.", READ_DEFAULT_LIMIT)},
+						"limit":       {Type: "integer", Description: fmt.Sprintf("Max lines to return. Default %d.", readDefault)},
 						"char_offset": {Type: "integer", Description: "1-based character position to start from; use with char_limit for very long single lines. Overrides line mode."},
 						"char_limit":  {Type: "integer", Description: "Max characters to return in character mode. Default 4000, max 20000."},
 					},
@@ -394,12 +380,9 @@ func baseToolsSpec() []ToolSpec {
 	}
 }
 
-// TOOLS_SPEC is the active tool surface (configured by ConfigureTools / customer mode).
-var TOOLS_SPEC = baseToolsSpec()
-
 // makeToolsSpec generates the tool schema according to main-model capabilities and switches.
-func makeToolsSpec(multimodal, web bool) []ToolSpec {
-	spec := baseToolsSpec()
+func makeToolsSpec(multimodal, web bool, readDefault int) []ToolSpec {
+	spec := baseToolsSpec(readDefault)
 	if web {
 		spec = append(spec, ToolSpec{
 			Type: "function",
@@ -452,27 +435,27 @@ func makeToolsSpec(multimodal, web bool) []ToolSpec {
 
 // EnableCustomerMode (D4): bash is removed from the tool surface (write-guard escape hatch, fail-closed);
 // write tools stay but are confined to output/.
-func EnableCustomerMode() {
-	if toolsCustomerMode {
+func (c *Config) EnableCustomerMode() {
+	if c.CustomerMode {
 		return
 	}
-	toolsCustomerMode = true
-	toolsCustomerSpecBackup = append([]ToolSpec(nil), TOOLS_SPEC...)
-	filtered := make([]ToolSpec, 0, len(TOOLS_SPEC))
-	for _, t := range TOOLS_SPEC {
+	c.CustomerMode = true
+	c.customerSpecBackup = append([]ToolSpec(nil), c.ToolsSpec...)
+	filtered := make([]ToolSpec, 0, len(c.ToolsSpec))
+	for _, t := range c.ToolsSpec {
 		if t.Function.Name != "bash" {
 			filtered = append(filtered, t)
 		}
 	}
-	TOOLS_SPEC = filtered
+	c.ToolsSpec = filtered
 }
 
 // DisableCustomerMode restores the full tool surface (for tests and normal mode).
-func DisableCustomerMode() {
-	toolsCustomerMode = false
-	if toolsCustomerSpecBackup != nil {
-		TOOLS_SPEC = toolsCustomerSpecBackup
-		toolsCustomerSpecBackup = nil
+func (c *Config) DisableCustomerMode() {
+	c.CustomerMode = false
+	if c.customerSpecBackup != nil {
+		c.ToolsSpec = c.customerSpecBackup
+		c.customerSpecBackup = nil
 	}
 }
 
@@ -502,7 +485,7 @@ func customerWriteAllowed(path, root string) bool {
 // A 1M-token model should not get the same 8K-char bash window as a 32K local model:
 // bash output grows to ~16% of the budget in chars (8K .. 64K), the read_file default page
 // grows too (300 .. 1000 lines). Keeps tool output proportional to what the model can hold.
-func SetCtxBudget(ctxBudget int) {
+func (c *Config) SetCtxBudget(ctxBudget int) {
 	ctx := ctxBudget
 	if ctx < 8192 {
 		ctx = 8192
@@ -514,7 +497,7 @@ func SetCtxBudget(ctxBudget int) {
 	if bash > 64000 {
 		bash = 64000
 	}
-	BASH_MAX_CHARS = bash
+	c.BashMaxChars = bash
 	rd := ctx / 164
 	if rd < 300 {
 		rd = 300
@@ -522,22 +505,22 @@ func SetCtxBudget(ctxBudget int) {
 	if rd > 1000 {
 		rd = 1000
 	}
-	READ_DEFAULT_LIMIT = rd
-	for i := range TOOLS_SPEC {
-		if TOOLS_SPEC[i].Function.Name == "read_file" {
-			props := TOOLS_SPEC[i].Function.Parameters.Properties
+	c.ReadDefaultLimit = rd
+	for i := range c.ToolsSpec {
+		if c.ToolsSpec[i].Function.Name == "read_file" {
+			props := c.ToolsSpec[i].Function.Parameters.Properties
 			p := props["limit"]
-			p.Description = fmt.Sprintf("Max lines to return. Default %d.", READ_DEFAULT_LIMIT)
+			p.Description = fmt.Sprintf("Max lines to return. Default %d.", c.ReadDefaultLimit)
 			props["limit"] = p
 		}
 	}
 }
 
 // ConfigureTools sets multimodal and web tool configuration.
-func ConfigureTools(multimodal, web bool, tavilyKey string) {
-	toolsMultimodal = multimodal
-	tavilyAPIKey = tavilyKey
-	TOOLS_SPEC = makeToolsSpec(multimodal, web)
+func (c *Config) ConfigureTools(multimodal, web bool, tavilyKey string) {
+	c.Multimodal = multimodal
+	c.TavilyAPIKey = tavilyKey
+	c.ToolsSpec = makeToolsSpec(multimodal, web, c.ReadDefaultLimit)
 }
 
 func budgetParts(maxChars int, notice, suffix string) (int, int) {
@@ -762,24 +745,24 @@ func RunShellCollect(ctx context.Context, command string, timeout time.Duration,
 
 // RunBash runs bash, returns output within the hard budget; overflow streams to disk.
 // cwd: working directory (project root); "" = process cwd.
-func RunBash(ctx context.Context, command, cwd string) string {
-	keeper := &streamKeeper{kind: "bash", spillBytes: BASH_MAX_CHARS, root: cwd}
-	rc, status := runShell(ctx, command, BASH_TIMEOUT, keeper.feed, cwd)
+func RunBash(ctx context.Context, cfg *Config, command, cwd string) string {
+	keeper := &streamKeeper{kind: "bash", spillBytes: cfg.BashMaxChars, root: cwd}
+	rc, status := runShell(ctx, command, cfg.BashTimeout, keeper.feed, cwd)
 	keeper.finish()
 	suffix := ""
 	if status == "timeout" {
-		suffix = fmt.Sprintf("\nError: command timed out after %ss; process tree stopped", secondsText(BASH_TIMEOUT))
+		suffix = fmt.Sprintf("\nError: command timed out after %ss; process tree stopped", secondsText(cfg.BashTimeout))
 	} else if status == "ok" && rc != 0 {
 		suffix = fmt.Sprintf("\n[exit code: %d]", rc)
 	}
 	if keeper.path != "" {
-		return capSpilled(keeper.path, keeper.total, BASH_MAX_CHARS, suffix)
+		return capSpilled(keeper.path, keeper.total, cfg.BashMaxChars, suffix)
 	}
 	out := strings.TrimRightFunc(keeper.memoryText(), unicode.IsSpace)
 	if out == "" {
 		out = "(no output)"
 	}
-	return capOutput(out+suffix, BASH_MAX_CHARS, "bash", cwd)
+	return capOutput(out+suffix, cfg.BashMaxChars, "bash", cwd)
 }
 
 // ---------- read / write / edit ----------
@@ -929,12 +912,12 @@ func atomicWriteBytes(path string, data []byte) error {
 	return nil
 }
 
-func writeFile(path, content, root string) string {
+func writeFile(cfg *Config, path, content, root string) string {
 	if path == "" {
 		return "Error: path must be a non-empty string"
 	}
 	p := resolvePath(path, root)
-	if toolsCustomerMode && !customerWriteAllowed(p, root) {
+	if cfg.CustomerMode && !customerWriteAllowed(p, root) {
 		return fmt.Sprintf("Error: customer mode: originals are read-only; write under output/ instead (got %s)", p)
 	}
 	if err := atomicWriteBytes(p, []byte(content)); err != nil {
@@ -943,7 +926,7 @@ func writeFile(path, content, root string) string {
 	return fmt.Sprintf("Wrote %d chars to %s", runeLen(content), p)
 }
 
-func editFile(path, oldString, newString, root string) string {
+func editFile(cfg *Config, path, oldString, newString, root string) string {
 	if path == "" {
 		return "Error: path must be a non-empty string"
 	}
@@ -966,7 +949,7 @@ func editFile(path, oldString, newString, root string) string {
 	if n > 1 {
 		return fmt.Sprintf("Error: old_string appears %d times; include more surrounding context to make it unique.", n)
 	}
-	if toolsCustomerMode && !customerWriteAllowed(p, root) {
+	if cfg.CustomerMode && !customerWriteAllowed(p, root) {
 		return fmt.Sprintf("Error: customer mode: originals are read-only; write under output/ instead (got %s)", p)
 	}
 	if err := atomicWriteBytes(p, []byte(strings.Replace(text, oldString, newString, 1))); err != nil {
@@ -987,15 +970,15 @@ const (
 
 var webHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
-func webSearch(query, searchDepth string) string {
-	if tavilyAPIKey == "" {
+func webSearch(cfg *Config, query, searchDepth string) string {
+	if cfg.TavilyAPIKey == "" {
 		return "Error: web_search enabled but TAVILY_API_KEY is not set."
 	}
 	if searchDepth != "basic" && searchDepth != "advanced" {
 		searchDepth = "basic"
 	}
 	payload, _ := json.Marshal(map[string]any{
-		"api_key":        tavilyAPIKey,
+		"api_key":        cfg.TavilyAPIKey,
 		"query":          query,
 		"search_depth":   searchDepth,
 		"max_results":    webSearchMaxResults,
@@ -1122,14 +1105,6 @@ func webFetch(rawURL string) string {
 
 // ---------- recall (global session memory: search/revisit other sessions' ledgers) ----------
 
-func sessionsHome() string {
-	home := os.Getenv("TINY_AGENT_HOME")
-	if home == "" {
-		home = expandUser("~/.tiny-agent")
-	}
-	return filepath.Join(home, "sessions")
-}
-
 // sessionEvent is the read-side shape of one session JSONL event line (typed decode for recall).
 type sessionEvent struct {
 	Type     string   `json:"type"`
@@ -1215,12 +1190,12 @@ func strOf(v any) string {
 	return ""
 }
 
-func recall(args map[string]any, root string) string {
+func recall(cfg *Config, args map[string]any, root string) string {
 	mode := strOf(args["mode"])
 	if mode == "" {
 		mode = "search"
 	}
-	sdir := sessionsHome()
+	sdir := filepath.Join(cfg.Home, "sessions")
 	if st, err := os.Stat(sdir); err != nil || !st.IsDir() {
 		return "No sessions directory yet: " + sdir
 	}
@@ -1465,24 +1440,24 @@ func pyTypeName(v any) string {
 }
 
 // RunTool dispatches one tool call synchronously (agent-layer-specific tools live in agent.go).
-func RunTool(ctx context.Context, name string, args map[string]any, root string) any {
+func RunTool(ctx context.Context, cfg *Config, name string, args map[string]any, root string) any {
 	switch name {
 	case "bash":
-		if toolsCustomerMode {
+		if cfg.CustomerMode {
 			return "Error: customer mode: bash is disabled ( originals read-only guarantee )"
 		}
 		cmd, ok := args["command"].(string)
 		if !ok {
 			return "Error: missing required argument 'command'"
 		}
-		return RunBash(ctx, cmd, root)
+		return RunBash(ctx, cfg, cmd, root)
 	case "read_file":
 		path, ok := args["path"].(string)
 		if !ok {
 			return "Error: missing required argument 'path'"
 		}
 		offset := intOf(args["offset"], 1)
-		limit := intOf(args["limit"], READ_DEFAULT_LIMIT)
+		limit := intOf(args["limit"], cfg.ReadDefaultLimit)
 		var charOff, charLim *int
 		if v, has := args["char_offset"]; has && v != nil {
 			n := intOf(v, 1)
@@ -1510,7 +1485,7 @@ func RunTool(ctx context.Context, name string, args map[string]any, root string)
 		if !ok {
 			return fmt.Sprintf("Error: content must be a string, got %s", pyTypeName(contentVal))
 		}
-		return writeFile(path, content, root)
+		return writeFile(cfg, path, content, root)
 	case "edit_file":
 		pathVal, ok := args["path"]
 		if !ok {
@@ -1536,21 +1511,21 @@ func RunTool(ctx context.Context, name string, args map[string]any, root string)
 		if !ok {
 			return fmt.Sprintf("Error: new_string must be a string, got %s", pyTypeName(newVal))
 		}
-		return editFile(path, oldStr, newStr, root)
+		return editFile(cfg, path, oldStr, newStr, root)
 	case "recall":
-		return recall(args, root)
+		return recall(cfg, args, root)
 	case "view_image":
 		imagePath, ok := args["image_path"].(string)
 		if !ok {
 			return "Error: missing required argument 'image_path'"
 		}
-		return viewImage(imagePath, root)
+		return viewImage(cfg, imagePath, root)
 	case "web_search":
 		query, ok := args["query"].(string)
 		if !ok {
 			return "Error: missing required argument 'query'"
 		}
-		return webSearch(query, strOf(args["search_depth"]))
+		return webSearch(cfg, query, strOf(args["search_depth"]))
 	case "web_fetch":
 		u, ok := args["url"].(string)
 		if !ok {

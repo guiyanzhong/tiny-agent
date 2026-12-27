@@ -56,10 +56,13 @@ var ansiStyles = map[string]string{
 // stdIO is the line-mode terminal IO: writes go straight to stdout with ANSI styles.
 type stdIO struct {
 	steerQueue
-	out io.Writer
+	out           io.Writer
+	showReasoning bool
 }
 
-func newStdIO() *stdIO { return &stdIO{out: os.Stdout} }
+func newStdIO(showReasoning bool) *stdIO {
+	return &stdIO{out: os.Stdout, showReasoning: showReasoning}
+}
 
 func (s *stdIO) Write(text, style string) {
 	if code, ok := ansiStyles[style]; ok {
@@ -79,7 +82,7 @@ func (s *stdIO) Delta(text, kind string) {
 
 func (s *stdIO) DeltaEnd()            {}
 func (s *stdIO) SettleDelta(string)   {}
-func (s *stdIO) ShowsReasoning() bool { return SHOW_REASONING }
+func (s *stdIO) ShowsReasoning() bool { return s.showReasoning }
 func (s *stdIO) SetRunning(bool)      {}
 func (s *stdIO) Shutdown()            {}
 
@@ -156,8 +159,8 @@ func stepErrorMsg(err error, out IO) Message {
 	return Message{Role: "assistant", Content: TextContent("Error: " + errText)}
 }
 
-func isOpenRouterEndpoint() bool {
-	u, err := url.Parse(BASE_URL)
+func (c *Config) isOpenRouterEndpoint() bool {
+	u, err := url.Parse(c.BaseURL)
 	if err != nil {
 		return false
 	}
@@ -175,14 +178,11 @@ func brokenArgsReplacement(args string) string {
 
 // streamStep runs one streaming LLM step, returning (assistant message, usage, finish reason).
 // withTools=false sends no tools (for compact snapshots).
-func streamStep(ctx context.Context, client ChatClient, messages []Message, out IO, withTools bool, model string, emit eventEmitter) stepResult {
-	if model == "" {
-		model = MODEL
-	}
+func streamStep(ctx context.Context, client ChatClient, cfg *Config, messages []Message, out IO, withTools bool, model string, emit eventEmitter) stepResult {
 	view := fixedHistoryView(messages, out)
 	req := ChatRequest{Model: model, Messages: view}
 	if withTools {
-		req.Tools = TOOLS_SPEC
+		req.Tools = cfg.ToolsSpec
 	}
 	defer out.DeltaEnd()
 
@@ -304,12 +304,12 @@ func streamStep(ctx context.Context, client ChatClient, messages []Message, out 
 	if content != "" {
 		msg.Content = TextContent(content)
 	}
-	if len(reasoningDetails) > 0 && isOpenRouterEndpoint() {
+	if len(reasoningDetails) > 0 && cfg.isOpenRouterEndpoint() {
 		msg.ReasoningDetails = reasoningDetails
 	} else if reasoning != "" {
 		if reasoningFields["reasoning_content"] {
 			msg.ReasoningContent = reasoning
-		} else if reasoningFields["reasoning"] || isOpenRouterEndpoint() {
+		} else if reasoningFields["reasoning"] || cfg.isOpenRouterEndpoint() {
 			msg.Reasoning = reasoning
 		} else if len(reasoningDetails) > 0 {
 			msg.ReasoningDetails = reasoningDetails
@@ -464,12 +464,12 @@ func storeAttachment(path, root string) (string, error) {
 
 // buildUserMessage parses image paths in user input, building multimodal messages or plain text per configuration.
 // With root given (multimodal): images are copied into attachments, messages hold stable image_ref references.
-func buildUserMessage(userInput, root string) Message {
+func buildUserMessage(cfg *Config, userInput, root string) Message {
 	imagePaths := ExtractImagePaths(userInput)
 	if len(imagePaths) == 0 {
 		return Message{Role: "user", Content: TextContent(userInput)}
 	}
-	if MULTIMODAL {
+	if cfg.Multimodal {
 		parts := []ContentPart{{Type: "text", Text: userInput}}
 		for _, pair := range imagePaths {
 			path := pair[1]
@@ -581,12 +581,12 @@ func contentFromResult(r any) Content {
 
 // enforceBatchBudget shortens the longest results not yet in history when a whole batch overflows.
 // Root is threaded through so spilled texts land under the session root (never the process cwd).
-func enforceBatchBudget(results []any, out IO, root string) []any {
+func enforceBatchBudget(cfg *Config, results []any, out IO, root string) []any {
 	total := 0
 	for _, r := range results {
 		total += resultSize(r)
 	}
-	if total <= TOOL_BATCH_MAX_CHARS || len(results) == 0 {
+	if total <= cfg.ToolBatchMaxChars || len(results) == 0 {
 		return results
 	}
 	o := append([]any(nil), results...)
@@ -597,7 +597,7 @@ func enforceBatchBudget(results []any, out IO, root string) []any {
 		for _, r := range o {
 			sum += resultSize(r)
 		}
-		if sum <= TOOL_BATCH_MAX_CHARS {
+		if sum <= cfg.ToolBatchMaxChars {
 			break
 		}
 		idx := 0
@@ -620,7 +620,7 @@ func enforceBatchBudget(results []any, out IO, root string) []any {
 		shrunk++
 	}
 	if shrunk > 0 {
-		out.Write(fmt.Sprintf("  [batch results exceed %d-char budget: shrunk %d, full text saved to overflow files]", TOOL_BATCH_MAX_CHARS, shrunk), "dim")
+		out.Write(fmt.Sprintf("  [batch results exceed %d-char budget: shrunk %d, full text saved to overflow files]", cfg.ToolBatchMaxChars, shrunk), "dim")
 	}
 	return o
 }
@@ -657,20 +657,20 @@ func isJSONNumber(v any) bool {
 	return false
 }
 
-func validateToolArgsAny(name string, args any) string {
+func (c *Config) validateToolArgsAny(name string, args any) string {
 	m, ok := args.(map[string]any)
 	if !ok {
 		return fmt.Sprintf("Error: tool arguments must be a JSON object, got %s.", pyTypeName(args))
 	}
-	return validateToolArgs(name, m)
+	return c.validateToolArgs(name, m)
 }
 
 // validateToolArgs validates tool arguments before summarizing/counting/dispatching; returns error text or "".
-func validateToolArgs(name string, args map[string]any) string {
+func (c *Config) validateToolArgs(name string, args map[string]any) string {
 	var spec *ToolSpec
-	for i := range TOOLS_SPEC {
-		if TOOLS_SPEC[i].Function.Name == name {
-			spec = &TOOLS_SPEC[i]
+	for i := range c.ToolsSpec {
+		if c.ToolsSpec[i].Function.Name == name {
+			spec = &c.ToolsSpec[i]
 			break
 		}
 	}
@@ -854,12 +854,9 @@ type toolOutcome struct {
 	interrupted bool
 }
 
-// dispatchToolHook lets tests substitute the dispatcher.
-var dispatchToolHook func(ctx context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any
-
-func dispatchTool(ctx context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any {
-	if dispatchToolHook != nil {
-		return dispatchToolHook(ctx, client, name, args, out, session)
+func dispatchTool(ctx context.Context, client ChatClient, cfg *Config, name string, args map[string]any, out IO, session *Session) any {
+	if session != nil && session.dispatch != nil {
+		return session.dispatch(ctx, client, name, args, out, session)
 	}
 	var root string
 	if session != nil {
@@ -867,17 +864,17 @@ func dispatchTool(ctx context.Context, client ChatClient, name string, args map[
 	}
 	switch name {
 	case "load_skill":
-		return loadSkill(strOfAny(args["name"]))
+		return cfg.loadSkill(strOfAny(args["name"]))
 	case "spawn_subagent":
 		if out == nil {
-			out = newStdIO()
+			out = newStdIO(cfg.ShowReasoning)
 		}
-		res, _ := spawnSubagent(ctx, client, strOfAny(args["task"]), strOfAny(args["context"]), out, session)
+		res, _ := spawnSubagent(ctx, client, cfg, strOfAny(args["task"]), strOfAny(args["context"]), out, session)
 		return res
 	case "bash":
-		return RunBash(ctx, strOfAny(args["command"]), root)
+		return RunBash(ctx, cfg, strOfAny(args["command"]), root)
 	}
-	return RunTool(ctx, name, args, root)
+	return RunTool(ctx, cfg, name, args, root)
 }
 
 func registerDeliverable(root, path, tool string, run *Run, out IO) {
@@ -897,7 +894,7 @@ func registerDeliverable(root, path, tool string, run *Run, out IO) {
 }
 
 // runOneGuarded executes a single tool call with crash isolation: any panic becomes an Error receipt.
-func runOneGuarded(ctx context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session, tcID string) (oc toolOutcome) {
+func runOneGuarded(ctx context.Context, client ChatClient, cfg *Config, name string, args map[string]any, out IO, session *Session, tcID string) (oc toolOutcome) {
 	var run *Run
 	root := ""
 	if session != nil {
@@ -926,7 +923,7 @@ func runOneGuarded(ctx context.Context, client ChatClient, name string, args map
 				result = fmt.Sprintf("Error: tool crashed: %v", r)
 			}
 		}()
-		result = dispatchTool(ctx, client, name, args, out, session)
+		result = dispatchTool(ctx, client, cfg, name, args, out, session)
 	}()
 	if ctx.Err() != nil {
 		emit("tool_end", map[string]any{"error": "interrupted"})
@@ -977,9 +974,9 @@ func runOneGuarded(ctx context.Context, client ChatClient, name string, args map
 // When all are parallelizable, they run concurrently; results are appended in original order.
 // On cancellation every unfinished tool_call_id gets an "interrupted" result (protocol intact).
 // Returns "ok" | "runaway" | "interrupted".
-func runToolCalls(ctx context.Context, client ChatClient, tcs []ToolCall, repeatCounts map[string]int, appendResult func(Message), out IO, session *Session) string {
+func runToolCalls(ctx context.Context, client ChatClient, cfg *Config, tcs []ToolCall, repeatCounts map[string]int, appendResult func(Message), out IO, session *Session) string {
 	if out == nil {
-		out = newStdIO()
+		out = newStdIO(cfg.ShowReasoning)
 	}
 	runaway := false
 	interrupted := false
@@ -997,7 +994,7 @@ func runToolCalls(ctx context.Context, client ChatClient, tcs []ToolCall, repeat
 			parsed = append(parsed, parsedTC{tc.ID, name, nil, "Error: tool arguments were not valid JSON. Retry with valid JSON."})
 			continue
 		}
-		if errStr := validateToolArgsAny(name, anyVal); errStr != "" {
+		if errStr := cfg.validateToolArgsAny(name, anyVal); errStr != "" {
 			out.Write(fmt.Sprintf("  → %s [invalid arguments: %s]", name, errStr), "tool")
 			parsed = append(parsed, parsedTC{tc.ID, name, nil, errStr})
 			continue
@@ -1007,7 +1004,7 @@ func runToolCalls(ctx context.Context, client ChatClient, tcs []ToolCall, repeat
 		out.Write(fmt.Sprintf("  → %s %s", name, toolSummary(name, args)), "tool")
 		key := name + "\x00" + full
 		repeatCounts[key]++
-		if REPEAT_LIMIT > 0 && repeatCounts[key] >= REPEAT_LIMIT {
+		if cfg.RepeatLimit > 0 && repeatCounts[key] >= cfg.RepeatLimit {
 			runaway = true
 			parsed = append(parsed, parsedTC{tc.ID, name, nil, fmt.Sprintf(
 				"Error: blocked — identical %s call repeated %d times in this turn; not executed.", name, repeatCounts[key])})
@@ -1032,7 +1029,7 @@ func runToolCalls(ctx context.Context, client ChatClient, tcs []ToolCall, repeat
 		var wg = make(chan struct{}, len(parsed))
 		for i, p := range parsed {
 			go func(i int, p parsedTC) {
-				oc := runOneGuarded(ctx, client, p.name, p.args, out, session, p.id)
+				oc := runOneGuarded(ctx, client, cfg, p.name, p.args, out, session, p.id)
 				results[i] = oc.result
 				done[i] = true
 				wg <- struct{}{}
@@ -1055,7 +1052,7 @@ func runToolCalls(ctx context.Context, client ChatClient, tcs []ToolCall, repeat
 				results = append(results, p.err)
 				continue
 			}
-			oc := runOneGuarded(ctx, client, p.name, p.args, out, session, p.id)
+			oc := runOneGuarded(ctx, client, cfg, p.name, p.args, out, session, p.id)
 			results = append(results, oc.result)
 			if oc.interrupted || ctx.Err() != nil {
 				interrupted = true
@@ -1075,7 +1072,7 @@ func runToolCalls(ctx context.Context, client ChatClient, tcs []ToolCall, repeat
 	if session != nil {
 		root = session.Root
 	}
-	results = enforceBatchBudget(results, out, root)
+	results = enforceBatchBudget(cfg, results, out, root)
 	for i, p := range parsed {
 		appendResult(Message{Role: "tool", ToolCallID: p.id, Content: contentFromResult(results[i])})
 	}
@@ -1107,7 +1104,7 @@ func decodeJSONArgs(s string) (any, error) {
 var depthFallbackSubagentDepth int
 
 // spawnSubagent runs a sub-task with a fresh context, returns the result (and whether it was interrupted).
-func spawnSubagent(ctx context.Context, client ChatClient, task, contextStr string, out IO, session *Session) (string, bool) {
+func spawnSubagent(ctx context.Context, client ChatClient, cfg *Config, task, contextStr string, out IO, session *Session) (string, bool) {
 	if session != nil {
 		if session.SubagentDepth >= 1 {
 			return "Error: sub-agent cannot spawn another sub-agent.", false
@@ -1122,7 +1119,7 @@ func spawnSubagent(ctx context.Context, client ChatClient, task, contextStr stri
 		defer func() { depthFallbackSubagentDepth-- }()
 	}
 	if out == nil {
-		out = newStdIO()
+		out = newStdIO(cfg.ShowReasoning)
 	}
 	subSys := "You are a sub-agent for a larger task. Complete the assigned sub-task " +
 		"and return a concise summary of results. Do not ask questions. " +
@@ -1135,7 +1132,7 @@ func spawnSubagent(ctx context.Context, client ChatClient, task, contextStr stri
 	repeatCounts := map[string]int{}
 	appendSub := func(m Message) { subMsgs = append(subMsgs, m) }
 	for i := 0; i < 30; i++ {
-		res := streamStep(ctx, client, subMsgs, out, true, "", nil)
+		res := streamStep(ctx, client, cfg, subMsgs, out, true, cfg.Model, nil)
 		out.SettleDelta("stderr") // sub-agent text is process material for the main agent
 		if res.Canceled {
 			return "Error: interrupted by user.", true
@@ -1147,7 +1144,7 @@ func spawnSubagent(ctx context.Context, client ChatClient, task, contextStr stri
 			}
 			return "(no content)", false
 		}
-		status := runToolCalls(ctx, client, res.Msg.ToolCalls, repeatCounts, appendSub, out, session)
+		status := runToolCalls(ctx, client, cfg, res.Msg.ToolCalls, repeatCounts, appendSub, out, session)
 		if status == "interrupted" {
 			return "Error: interrupted by user.", true
 		}
@@ -1166,8 +1163,9 @@ func spawnSubagent(ctx context.Context, client ChatClient, task, contextStr stri
 // A second RunTurn for the same root while one is active returns "rejected" (no queueing, no history mutation).
 // compact=true: this round is a state snapshot — requested once without tools, the reply lands in NOTES.md.
 func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput string, out IO, compact bool) string {
+	cfg := session.Cfg
 	if out == nil {
-		out = newStdIO()
+		out = newStdIO(cfg.ShowReasoning)
 	}
 	logger := session.Logger
 	if activeRunCount(session.Root) > 0 {
@@ -1193,7 +1191,7 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 	defer func() {
 		out.SetRunning(false)
 		for _, steer := range out.TakeSteers() {
-			appendMsg(buildUserMessage(steer, session.Root), false)
+			appendMsg(buildUserMessage(cfg, steer, session.Root), false)
 		}
 		run.Finish(terminal, nil)
 		session.Run = nil
@@ -1205,11 +1203,11 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 	compacting := compact
 	compactTries := 0
 
-	appendMsg(buildUserMessage(userInput, session.Root), compact)
-	for iter := 0; iter < MAX_ITERS; iter++ {
+	appendMsg(buildUserMessage(cfg, userInput, session.Root), compact)
+	for iter := 0; iter < cfg.MaxIters; iter++ {
 		if compacting {
 			compactTries++
-			if compactTries > autoCompactMaxIter {
+			if compactTries > cfg.AutoCompactMaxIter {
 				out.Write("  [compact retries exhausted; NOTES.md not written]", "warn")
 				terminal = "error"
 				return terminal
@@ -1219,7 +1217,7 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 		// inject queued mid-run steering at iteration boundaries (not during compact teardown)
 		if !compacting {
 			for _, steer := range out.TakeSteers() {
-				appendMsg(buildUserMessage(steer, session.Root), false)
+				appendMsg(buildUserMessage(cfg, steer, session.Root), false)
 				lines := strings.Split(steer, "\n")
 				steerShown := steer
 				if len(lines) > 8 {
@@ -1231,7 +1229,7 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 
 		preRequestLen := len(session.Messages)
 		stepT0 := time.Now()
-		res := streamStep(ctx, client, session.Messages, out, !compacting, session.Model, func(typ string, data map[string]any) {
+		res := streamStep(ctx, client, cfg, session.Messages, out, !compacting, session.Model, func(typ string, data map[string]any) {
 			run.Emit(typ, data)
 		})
 		if res.Canceled {
@@ -1315,7 +1313,7 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 			content := res.Msg.Content.Text
 			problem := snapshotFinishProblem(content, res.FinishReason)
 			if problem == "" {
-				result := RunTool(ctx, "write_file", map[string]any{"path": "NOTES.md", "content": content}, session.Root)
+				result := RunTool(ctx, cfg, "write_file", map[string]any{"path": "NOTES.md", "content": content}, session.Root)
 				if s, ok := result.(string); ok && strings.HasPrefix(s, "Wrote ") {
 					out.Write("  [compact done; NOTES.md written, /new will auto-restore it]", "warn")
 				} else {
@@ -1352,7 +1350,7 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 		}
 
 		out.SettleDelta("stderr")
-		status := runToolCalls(ctx, client, res.Msg.ToolCalls, toolRepeatCounts, func(m Message) {
+		status := runToolCalls(ctx, client, cfg, res.Msg.ToolCalls, toolRepeatCounts, func(m Message) {
 			appendMsg(m, false)
 		}, out, session)
 		if status == "interrupted" {
@@ -1362,7 +1360,7 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 		}
 		if status == "runaway" {
 			terminal = "runaway"
-			out.Write(fmt.Sprintf("  [identical tool call (same arguments) repeated %d times; suspected runaway, control returned]", REPEAT_LIMIT), "warn")
+			out.Write(fmt.Sprintf("  [identical tool call (same arguments) repeated %d times; suspected runaway, control returned]", cfg.RepeatLimit), "warn")
 			return terminal
 		}
 
@@ -1373,8 +1371,8 @@ func RunTurn(ctx context.Context, client ChatClient, session *Session, userInput
 		} else {
 			projected = promptTokens + estimateTokens(session.Messages[preRequestLen:])
 		}
-		if session.CtxBudget > 0 && float64(projected)/float64(session.CtxBudget) >= PRESSURE_RATIO && !pressureWarned && !compacting {
-			if AUTO_COMPACT {
+		if session.CtxBudget > 0 && float64(projected)/float64(session.CtxBudget) >= cfg.PressureRatio() && !pressureWarned && !compacting {
+			if cfg.AutoCompact {
 				compacting = true
 				appendMsg(Message{Role: "user", Content: TextContent(compactPrompt)}, true)
 				out.Write("  [context pressure: auto-compact triggered, state will be written to NOTES.md]", "warn")

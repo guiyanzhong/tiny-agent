@@ -18,26 +18,28 @@ func containsStrIn(list []string, want string) bool {
 }
 
 func TestReplCompleterCommands(t *testing.T) {
-	if got := replCompleter("/sk"); !containsStrIn(got, "/skill") {
+	cfg := testConfig()
+	if got := replCompleter(cfg, "/sk"); !containsStrIn(got, "/skill") {
 		t.Fatalf("command completion: %v", got)
 	}
-	if got := replCompleter("/"); len(got) != len(commands) {
+	if got := replCompleter(cfg, "/"); len(got) != len(commands) {
 		t.Fatalf("expected all commands, got %v", got)
 	}
-	if got := replCompleter("hello"); got != nil {
+	if got := replCompleter(cfg, "hello"); got != nil {
 		t.Fatalf("non-slash line should not complete: %v", got)
 	}
 }
 
 func TestReplCompleterSkillNames(t *testing.T) {
 	t.Chdir(t.TempDir())
+	cfg := testConfig()
 	mkSkill(t, filepath.Join(".tiny-agent", "skills"), "audit", "audit desc", "")
 	mkSkill(t, filepath.Join(".tiny-agent", "skills"), "deploy", "deploy desc", "")
-	got := replCompleter("/skill au")
+	got := replCompleter(cfg, "/skill au")
 	if !containsStrIn(got, "/skill audit") {
 		t.Fatalf("skill completion: %v", got)
 	}
-	all := replCompleter("/skill ")
+	all := replCompleter(cfg, "/skill ")
 	if !containsStrIn(all, "/skill audit") || !containsStrIn(all, "/skill deploy") {
 		t.Fatalf("all skills completion: %v", all)
 	}
@@ -49,14 +51,14 @@ func TestReplCompleterSkillNames(t *testing.T) {
 }
 
 func TestReplCompleterResumeNumbers(t *testing.T) {
-	isolateHome(t)
+	cfg := isolateHome(t)
 	dir := t.TempDir()
-	mkRecallSession(t, filepath.Join(dir, "projA"), "ask a", "reply a")
-	mkRecallSession(t, filepath.Join(dir, "projB"), "ask b", "reply b")
-	if got := replCompleter("/resume 1"); !containsStrIn(got, "/resume 1") {
+	mkRecallSession(t, cfg, filepath.Join(dir, "projA"), "ask a", "reply a")
+	mkRecallSession(t, cfg, filepath.Join(dir, "projB"), "ask b", "reply b")
+	if got := replCompleter(cfg, "/resume 1"); !containsStrIn(got, "/resume 1") {
 		t.Fatalf("resume completion: %v", got)
 	}
-	if got := replCompleter("/resume "); len(got) != 2 {
+	if got := replCompleter(cfg, "/resume "); len(got) != 2 {
 		t.Fatalf("expected two session numbers, got %v", got)
 	}
 }

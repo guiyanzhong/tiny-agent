@@ -113,7 +113,7 @@ func runPrintMode(client ChatClient, session *Session, out IO, prompt string) st
 
 // runLineMode: run the initial task from argv (if any), then enter the REPL.
 func runLineMode(client ChatClient, session *Session, out IO, sysPrompt, initial string) {
-	in := newTermReplInput()
+	in := newTermReplInput(session.Cfg)
 	if initial != "" {
 		status := runTurnInterruptible(client, session, initial, out, in, false)
 		if status == "interrupted" {
@@ -131,9 +131,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, err.Error())
 		os.Exit(2)
 	}
+	cfg, err := loadConfig()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err.Error())
+		os.Exit(2)
+	}
 	if cli.migrate {
 		wd, _ := os.Getwd()
-		migrateSessions(wd)
+		migrateSessions(cfg, wd)
 		return
 	}
 
@@ -168,77 +173,75 @@ func main() {
 	if cli.printMode {
 		out = newPrintIO()
 	} else {
-		out = newStdIO()
+		out = newStdIO(cfg.ShowReasoning)
 	}
 
 	// auto-probe llama-server, unless model and ctx were explicitly set via env or .env
-	if !(envExplicit("TINY_AGENT_CTX") && envExplicit("TINY_AGENT_MODEL")) {
+	if !(cfg.EnvExplicit("TINY_AGENT_CTX") && cfg.EnvExplicit("TINY_AGENT_MODEL")) {
 		out.Write("  [detecting server model & context...]", "dim")
-		dctx, dmodel := detectServerProps(BASE_URL, 3*time.Second)
-		if envExplicit("TINY_AGENT_CTX") {
+		dctx, dmodel := detectServerProps(cfg.BaseURL, 3*time.Second)
+		if cfg.EnvExplicit("TINY_AGENT_CTX") {
 			dctx = nil
 		}
-		if envExplicit("TINY_AGENT_MODEL") {
+		if cfg.EnvExplicit("TINY_AGENT_MODEL") {
 			dmodel = nil
 		}
 		if dctx != nil || (dmodel != nil && *dmodel != "") {
 			if dctx != nil {
-				CTX_BUDGET = *dctx
-				PRESSURE_RATIO = adaptivePressureRatio(*dctx)
+				cfg.CtxBudget = *dctx
 			}
 			if dmodel != nil && *dmodel != "" {
-				MODEL = *dmodel
+				cfg.Model = *dmodel
 			}
-			out.Write(fmt.Sprintf("  [detected: model=%s ctx=%d pressure=%.0f%%]", MODEL, CTX_BUDGET, PRESSURE_RATIO*100), "")
+			out.Write(fmt.Sprintf("  [detected: model=%s ctx=%d pressure=%.0f%%]", cfg.Model, cfg.CtxBudget, cfg.PressureRatio()*100), "")
 		} else {
-			out.Write(fmt.Sprintf("  [detection failed, using defaults: model=%s ctx=%d]", MODEL, CTX_BUDGET), "")
+			out.Write(fmt.Sprintf("  [detection failed, using defaults: model=%s ctx=%d]", cfg.Model, cfg.CtxBudget), "")
 		}
 	}
 
-	logger := &SessionLogger{Dir: TINY_AGENT_DIR, Enabled: SESSION_AUTOSAVE}
-	removed, freed := logger.Cleanup(TINY_AGENT_DIR, SESSION_KEEP_DAYS, SESSION_KEEP_EMPTY_DAYS, cli.resume)
+	logger := &SessionLogger{Dir: cfg.Home, Enabled: cfg.SessionAutosave}
+	removed, freed := logger.Cleanup(cfg.Home, cfg.SessionKeepDays, cfg.SessionKeepEmptyDays, cli.resume)
 	if removed > 0 {
 		out.Write(fmt.Sprintf("  [cleanup: removed %d expired session(s) (empty>%dd/normal>%dd), freed %.0fK]",
-			removed, SESSION_KEEP_EMPTY_DAYS, SESSION_KEEP_DAYS, float64(freed)/1024), "")
+			removed, cfg.SessionKeepEmptyDays, cfg.SessionKeepDays, float64(freed)/1024), "")
 	}
-	removedOut := CleanupOutputs(filepath.Join(projectRoot, ".tiny-agent", "outputs"), OUTPUT_KEEP_DAYS)
+	removedOut := CleanupOutputs(filepath.Join(projectRoot, ".tiny-agent", "outputs"), cfg.OutputKeepDays)
 	if removedOut > 0 {
 		out.Write(fmt.Sprintf("  [cleanup: removed %d output files older than %d days (.tiny-agent/outputs)]",
-			removedOut, OUTPUT_KEEP_DAYS), "")
+			removedOut, cfg.OutputKeepDays), "")
 	}
 
-	ConfigureTools(MULTIMODAL, WEB_ENABLED, TAVILY_API_KEY)
-	SetCtxBudget(CTX_BUDGET)
-	apiKey := envGet("TINY_AGENT_API_KEY", "none")
+	cfg.ConfigureTools(cfg.Multimodal, cfg.WebEnabled, cfg.TavilyAPIKey)
+	cfg.SetCtxBudget(cfg.CtxBudget)
+	apiKey := cfg.EnvGet("TINY_AGENT_API_KEY", "none")
 
 	var session *Session
 	sysPrompt := ""
 	if cli.hasResume {
-		restored, err := restoreSession(cli.resume, logger, out)
+		session = NewSession(cfg, "")
+		restored, err := restoreSession(cfg, cli.resume, logger, out, session.Status)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "cannot restore %s: %v\n", cli.resume, err)
 			os.Exit(1)
 		}
-		session = NewSession(logger.ProjectRoot)
 		session.Messages = restored
+		session.Root = logger.ProjectRoot
 		session.Logger = logger
-		session.Status = STATUS
 		if len(restored) > 0 {
 			sysPrompt = restored[0].Content.Text
 		}
 	} else {
-		sysPrompt = systemPrompt(projectRoot)
-		session = NewSession(projectRoot)
+		sysPrompt = cfg.SystemPrompt(projectRoot)
+		session = NewSession(cfg, projectRoot)
 		session.Messages = []Message{{Role: "system", Content: TextContent(sysPrompt)}}
 		session.Logger = logger
-		session.Status = STATUS
-		logger.Start(sysPrompt, projectRoot)
+		logger.Start(cfg, sysPrompt, projectRoot)
 	}
 
-	client := newChatClient(BASE_URL, apiKey)
-	STATUS.Messages = len(session.Messages)
+	client := newChatClient(cfg.BaseURL, apiKey, cfg.ExtraBody)
+	session.Status.Messages = len(session.Messages)
 	out.Write(fmt.Sprintf("tiny-agent | %s | model=%s | ctx=%d | pressure=%.0f%%",
-		BASE_URL, MODEL, CTX_BUDGET, PRESSURE_RATIO*100), "")
+		cfg.BaseURL, cfg.Model, cfg.CtxBudget, cfg.PressureRatio()*100), "")
 	if logger.Path != "" {
 		if cli.printMode {
 			// PrintIO drops dim lines; resumability stays discoverable on stderr

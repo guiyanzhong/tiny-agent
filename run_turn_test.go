@@ -28,7 +28,7 @@ func TestParallelToolCallsThenFinalText(t *testing.T) {
 		},
 		[]*Chunk{contentChunk("done."), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	msgs := sess.Messages
 	if !equalStrings(rolesOf(msgs), []string{"system", "user", "assistant", "tool", "tool", "assistant"}) {
 		t.Fatalf("roles: %v", rolesOf(msgs))
@@ -51,7 +51,7 @@ func TestBadJSONToolCallReturnsErrorMessage(t *testing.T) {
 		[]*Chunk{tcChunk(0, "read_file", "{broken json", "c1"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("ok"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	if !strings.Contains(contentOfAny(sess.Messages[3]), "not valid JSON") {
 		t.Fatalf("bad json receipt: %q", contentOfAny(sess.Messages[3]))
 	}
@@ -69,17 +69,16 @@ func TestReasoningIsEchoedInAssistantHistoryAfterToolCall(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.field, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			saveGlobal(t, &BASE_URL)
-			saveGlobal(t, &MODEL)
-			BASE_URL = c.baseURL
-			MODEL = "test-model"
+			cfg := testConfig()
+			cfg.BaseURL = c.baseURL
+			cfg.Model = "test-model"
 			mustWrite(t, "a.txt", "AAA")
 			thought := "I should inspect the file first"
 			client := newFakeClient(
 				[]*Chunk{reasoningChunk(thought, c.field), tcChunk(0, "read_file", `{"path": "a.txt"}`, "call_reasoning"), usageChunk(100, 10)},
 				[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 			)
-			sess := runGoTurn(t, client)
+			sess := runGoTurn(t, cfg, client)
 			assistant := sess.Messages[2]
 			sentAssistant := client.Call(1).Messages[2]
 			switch c.echoField {
@@ -104,10 +103,9 @@ func TestReasoningIsEchoedInAssistantHistoryAfterToolCall(t *testing.T) {
 
 func TestOpenRouterReasoningDetailsAreEchoedWithoutFlattening(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &BASE_URL)
-	saveGlobal(t, &MODEL)
-	BASE_URL = "https://openrouter.ai/api/v1"
-	MODEL = "test-model"
+	cfg := testConfig()
+	cfg.BaseURL = "https://openrouter.ai/api/v1"
+	cfg.Model = "test-model"
 	mustWrite(t, "a.txt", "AAA")
 	details := []any{
 		map[string]any{"type": "reasoning.text", "text": "I should inspect the file first", "signature": "sig"},
@@ -117,7 +115,7 @@ func TestOpenRouterReasoningDetailsAreEchoedWithoutFlattening(t *testing.T) {
 		[]*Chunk{reasoningDetailsChunk(details), tcChunk(0, "read_file", `{"path": "a.txt"}`, "call_details"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, cfg, client)
 	assistant := sess.Messages[2]
 	if jsonString(assistant.ReasoningDetails) != jsonString(details) {
 		t.Fatalf("reasoning_details: %s", jsonString(assistant.ReasoningDetails))
@@ -133,16 +131,15 @@ func TestOpenRouterReasoningDetailsAreEchoedWithoutFlattening(t *testing.T) {
 
 func TestViewImageMultimodalReturnsContentParts(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &TOOLS_SPEC)
-	saveGlobal(t, &toolsMultimodal)
-	ConfigureTools(true, false, "")
+	cfg := testConfig()
+	cfg.ConfigureTools(true, false, "")
 	img := filepath.Join(t.TempDir(), "red.png")
 	makeTestPNG(t, img)
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "view_image", toolArgs(map[string]any{"image_path": img}), "c_img"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("a red square"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, cfg, client)
 	toolMsg := messageByRole(sess.Messages, "tool")[0]
 	parts := toolMsg.Content.Parts
 	kinds := map[string]bool{}
@@ -168,7 +165,7 @@ func TestSpawnSubagentReturnsSummary(t *testing.T) {
 		[]*Chunk{contentChunk("sub result: 2 files"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("final"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	toolMsg := messageByRole(sess.Messages, "tool")[0]
 	if !strings.Contains(contentOfAny(toolMsg), "sub result: 2 files") {
 		t.Fatalf("subagent summary: %q", contentOfAny(toolMsg))
@@ -182,18 +179,15 @@ func TestSpawnSubagentReturnsSummary(t *testing.T) {
 
 func TestAutoCompactWritesNotesMd(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &CTX_BUDGET)
-	saveGlobal(t, &PRESSURE_RATIO)
-	saveGlobal(t, &AUTO_COMPACT)
-	CTX_BUDGET = 100
-	PRESSURE_RATIO = 0.5
-	AUTO_COMPACT = true
+	cfg := testConfig()
+	cfg.CtxBudget = 100
+	cfg.AutoCompact = true
 	mustWrite(t, "f.txt", "x")
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "read_file", `{"path": "f.txt"}`, "c0"), usageChunk(60, 10)},
 		[]*Chunk{contentChunk("SNAPSHOT: task=x, next=y\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, cfg, client)
 	if _, err := os.Stat("NOTES.md"); err != nil {
 		t.Fatalf("NOTES.md missing: %v", err)
 	}
@@ -214,7 +208,7 @@ func TestAutoCompactWritesNotesMd(t *testing.T) {
 func TestManualCompactOmitsTools(t *testing.T) {
 	t.Chdir(t.TempDir())
 	client := newFakeClient([]*Chunk{contentChunk("SNAPSHOT\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)})
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if client.Call(0).Tools != nil {
@@ -231,7 +225,7 @@ func TestCompactEmptyReplyRetries(t *testing.T) {
 		[]*Chunk{contentChunk(""), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("SNAPSHOT-2\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)},
 	)
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); !strings.Contains(got, "SNAPSHOT-2") {
@@ -247,7 +241,7 @@ func TestCompactLengthTruncationPreservesPreviousNotes(t *testing.T) {
 	mustWrite(t, "NOTES.md", "GOOD-SNAPSHOT")
 	io := newFakeIO()
 	client := newFakeClient([]*Chunk{contentChunkFinish("PARTIAL", "length"), usageChunk(100, 10)})
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, io, true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
@@ -264,7 +258,7 @@ func TestCompactLengthTruncationPreservesPreviousNotes(t *testing.T) {
 func TestCompactMissingFinishWithCompletionMarkerIsCompatible(t *testing.T) {
 	t.Chdir(t.TempDir())
 	client := newFakeClient([]*Chunk{contentChunk("SNAPSHOT-no-finish\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)})
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); !strings.Contains(got, "SNAPSHOT-no-finish") {
@@ -274,11 +268,11 @@ func TestCompactMissingFinishWithCompletionMarkerIsCompatible(t *testing.T) {
 
 func TestCompactMissingFinishWithoutMarkerPreservesPreviousNotes(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &autoCompactMaxIter)
-	autoCompactMaxIter = 1
+	cfg := testConfig()
+	cfg.AutoCompactMaxIter = 1
 	mustWrite(t, "NOTES.md", "GOOD-SNAPSHOT")
 	client := newFakeClient([]*Chunk{contentChunk("PARTIAL-NO-MARKER"), usageChunk(100, 10)})
-	sess := NewSession("")
+	sess := NewSession(cfg, "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
@@ -291,11 +285,11 @@ func TestCompactMissingFinishWithoutMarkerPreservesPreviousNotes(t *testing.T) {
 
 func TestCompactEmptyReplyExhaustionPreservesPreviousNotes(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &autoCompactMaxIter)
-	autoCompactMaxIter = 1
+	cfg := testConfig()
+	cfg.AutoCompactMaxIter = 1
 	mustWrite(t, "NOTES.md", "GOOD-SNAPSHOT")
 	client := newFakeClient([]*Chunk{contentChunk(""), usageChunk(100, 10)})
-	sess := NewSession("")
+	sess := NewSession(cfg, "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
@@ -313,7 +307,7 @@ func TestCompactWriteFailurePreservesPreviousNotes(t *testing.T) {
 	defer os.Chmod(dir, 0o755)
 	io := newFakeIO()
 	client := newFakeClient([]*Chunk{contentChunk("NEW-SNAPSHOT\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)})
-	sess := NewSession(dir)
+	sess := NewSession(testConfig(), dir)
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, io, true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
@@ -326,14 +320,14 @@ func TestCompactWriteFailurePreservesPreviousNotes(t *testing.T) {
 
 func TestCompactStreamErrorPreservesPreviousNotes(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &autoCompactMaxIter)
-	autoCompactMaxIter = 1
+	cfg := testConfig()
+	cfg.AutoCompactMaxIter = 1
 	mustWrite(t, "NOTES.md", "GOOD-SNAPSHOT")
 	client := newFakeClient()
 	client.hook = func(n int, req ChatRequest, ctx context.Context) (Stream, error) {
 		return nil, &apiError{kind: "APIError", msg: "stream interrupted"}
 	}
-	sess := NewSession("")
+	sess := NewSession(cfg, "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if got := mustRead(t, "NOTES.md"); got != "GOOD-SNAPSHOT" {
@@ -348,7 +342,7 @@ func TestTruncatedToolCallsAreNotExecuted(t *testing.T) {
 		finishChunk("length"),
 		usageChunk(100, 10),
 	})
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	if _, err := os.Stat("b.txt"); err == nil {
 		t.Fatalf("truncated tool call must not execute")
 	}
@@ -403,10 +397,10 @@ func (f *fakeReplInput) Prompt(prompt string) (string, bool) {
 func (f *fakeReplInput) Signals() <-chan os.Signal { return f.sigCh }
 
 func TestNewReportsNotesRestoreOnlyWhenNotesExist(t *testing.T) {
-	dir := isolateHome(t)
+	cfg := isolateHome(t)
 	t.Chdir(t.TempDir())
-	logger := &SessionLogger{Dir: dir, Enabled: false}
-	sess := NewSession("")
+	logger := &SessionLogger{Dir: cfg.Home, Enabled: false}
+	sess := NewSession(cfg, "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	io1 := newFakeIO()
@@ -427,17 +421,16 @@ func TestNewReportsNotesRestoreOnlyWhenNotesExist(t *testing.T) {
 
 func TestLLMErrorPreservesStatus(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, STATUS)
-	STATUS.PromptTokens = 4321
 	client := newFakeClient()
 	client.hook = func(n int, req ChatRequest, ctx context.Context) (Stream, error) {
 		return nil, &apiError{kind: "APIError", msg: "boom 500"}
 	}
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
+	sess.Status.PromptTokens = 4321
 	RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
-	if STATUS.PromptTokens != 4321 {
-		t.Fatalf("status zeroed: %d", STATUS.PromptTokens)
+	if sess.Status.PromptTokens != 4321 {
+		t.Fatalf("status zeroed: %d", sess.Status.PromptTokens)
 	}
 	for _, m := range sess.Messages {
 		if m.Role == "assistant" {
@@ -456,7 +449,7 @@ func TestSteerInjectedAtIterationBoundary(t *testing.T) {
 		[]*Chunk{tcChunk(0, "read_file", `{"path": "a.txt"}`, "call_a"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done."), usageChunk(100, 10)},
 	)
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	msgs := sess.Messages
@@ -493,7 +486,7 @@ func TestTailSteerContinuesRun(t *testing.T) {
 		),
 		io: io,
 	}
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	msgs := sess.Messages
@@ -516,7 +509,7 @@ func TestSteerDrainedAtRunEnd(t *testing.T) {
 		io.AddSteer("先别动了") // arrives during the call; then the run is cancelled
 		return nil, &apiError{kind: "APIError", msg: "cancelled"}
 	}
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	last := sess.Messages[len(sess.Messages)-1]
@@ -534,8 +527,8 @@ func TestCancelBetweenToolCalls(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	calls := 0
-	saveGlobal(t, &dispatchToolHook)
-	dispatchToolHook = func(c context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any {
+	sess := NewSession(testConfig(), "")
+	sess.dispatch = func(c context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any {
 		calls++
 		if calls >= 2 {
 			cancel() // cancellation lands while the second tool runs
@@ -547,7 +540,7 @@ func TestCancelBetweenToolCalls(t *testing.T) {
 		tcOf("c1", "write_file", `{"path":"b.txt","content":"x"}`),
 	}
 	var results []Message
-	status := runToolCalls(ctx, nil, tcs, map[string]int{}, func(m Message) { results = append(results, m) }, newFakeIO(), nil)
+	status := runToolCalls(ctx, nil, sess.Cfg, tcs, map[string]int{}, func(m Message) { results = append(results, m) }, newFakeIO(), sess)
 	if status != "interrupted" {
 		t.Fatalf("status = %s", status)
 	}
@@ -564,12 +557,12 @@ func TestCancelBetweenToolCalls(t *testing.T) {
 
 func TestDirectShellTimeoutShowsPartialOutput(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &SHELL_TIMEOUT)
-	SHELL_TIMEOUT = 200 * time.Millisecond
+	cfg := testConfig()
+	cfg.ShellTimeout = 200 * time.Millisecond
 	io := newFakeIO()
 	command := "echo ready; bash -c 'sleep 0.8; echo late > direct-late.txt' & sleep 5"
 	t0 := time.Now()
-	shellDirect(context.Background(), command, io)
+	shellDirect(context.Background(), cfg, command, io)
 	if time.Since(t0) > 1500*time.Millisecond {
 		t.Fatalf("too slow: %v", time.Since(t0))
 	}
@@ -613,7 +606,7 @@ func TestCancelMidStreamInterrupts(t *testing.T) {
 	client.hook = func(n int, req ChatRequest, c context.Context) (Stream, error) {
 		return &cancelOnSecondNextStream{cancel: cancel, chunks: []*Chunk{contentChunk("partial "), contentChunk("rest")}}, nil
 	}
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(ctx, client, sess, "go", newFakeIO(), false)
 	if !equalStrings(rolesOf(sess.Messages), []string{"system", "user"}) {
@@ -629,7 +622,7 @@ func TestBashEmptyObjectArgsGetsErrorReceipt(t *testing.T) {
 		[]*Chunk{tcChunk(0, "bash", "{}", "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	toolMsgs := messageByRole(sess.Messages, "tool")
 	if len(toolMsgs) != 1 || toolMsgs[0].ToolCallID != "c0" {
 		t.Fatalf("receipts: %v", toolMsgs)
@@ -648,7 +641,7 @@ func TestArrayArgsGetErrorReceiptNotCrash(t *testing.T) {
 		[]*Chunk{tcChunk(0, "read_file", "[]", "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	toolMsgs := messageByRole(sess.Messages, "tool")
 	if len(toolMsgs) != 1 || !strings.Contains(contentOfAny(toolMsgs[0]), "object") {
 		t.Fatalf("receipt: %v", toolMsgs)
@@ -668,7 +661,7 @@ func TestWriteThenInvalidBashBothGetReceipts(t *testing.T) {
 		},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	if got := mustRead(t, "w.txt"); got != "x" {
 		t.Fatalf("content: %q", got)
 	}
@@ -693,7 +686,7 @@ func TestMissingRequiredArgGetsErrorReceipt(t *testing.T) {
 		[]*Chunk{tcChunk(0, "load_skill", "{}", "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	toolMsgs := messageByRole(sess.Messages, "tool")
 	if len(toolMsgs) != 1 || !strings.Contains(contentOfAny(toolMsgs[0]), "name") {
 		t.Fatalf("receipt: %v", toolMsgs)
@@ -705,15 +698,16 @@ func TestMissingRequiredArgGetsErrorReceipt(t *testing.T) {
 
 func TestToolCrashStillProducesReceipt(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &dispatchToolHook)
-	dispatchToolHook = func(c context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any {
-		panic("executor exploded")
-	}
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "bash", `{"command":"echo hi"}`, "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := NewSession(testConfig(), "")
+	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
+	sess.dispatch = func(c context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any {
+		panic("executor exploded")
+	}
+	RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
 	toolMsgs := messageByRole(sess.Messages, "tool")
 	if len(toolMsgs) != 1 || !strings.Contains(contentOfAny(toolMsgs[0]), "executor exploded") {
 		t.Fatalf("receipt: %v", toolMsgs)
@@ -726,8 +720,8 @@ func TestToolCrashStillProducesReceipt(t *testing.T) {
 func TestRepeatWriteBlockedBeforeLimitExecution(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root, _ := os.Getwd()
-	saveGlobal(t, &REPEAT_LIMIT)
-	REPEAT_LIMIT = 3
+	cfg := testConfig()
+	cfg.RepeatLimit = 3
 	args := `{"path": "w.txt", "content": "x"}`
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "write_file", args, "c0"), usageChunk(100, 10)},
@@ -735,7 +729,7 @@ func TestRepeatWriteBlockedBeforeLimitExecution(t *testing.T) {
 		[]*Chunk{tcChunk(0, "write_file", args, "c2"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("unreachable"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	// side effects = REPEAT_LIMIT - 1: the third call is intercepted before execution
 	rows := ListDeliverables(root)
 	if len(rows) != 2 {
@@ -756,15 +750,15 @@ func TestRepeatWriteBlockedBeforeLimitExecution(t *testing.T) {
 func TestRepeatReadStillExecutesBeforeLimit(t *testing.T) {
 	t.Chdir(t.TempDir())
 	mustWrite(t, "a.txt", "AAA")
-	saveGlobal(t, &REPEAT_LIMIT)
-	REPEAT_LIMIT = 3
+	cfg := testConfig()
+	cfg.RepeatLimit = 3
 	args := `{"path":"a.txt"}`
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "read_file", args, "c0"), usageChunk(100, 10)},
 		[]*Chunk{tcChunk(0, "read_file", args, "c1"), usageChunk(100, 10)},
 		[]*Chunk{tcChunk(0, "read_file", args, "c2"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	toolMsgs := messageByRole(sess.Messages, "tool")
 	if len(toolMsgs) != 3 {
 		t.Fatalf("receipts: %d", len(toolMsgs))
@@ -866,7 +860,7 @@ func TestResumeMarksUnknownToolResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := &SessionLogger{Dir: t.TempDir(), Enabled: false}
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	io := newFakeIO()
@@ -882,7 +876,7 @@ func TestBrokenHistoryToolArgsFixedInSendViewOnly(t *testing.T) {
 	t.Chdir(t.TempDir())
 	broken := `{"path":"NOTES.md","content":"# 报告…`
 	client := newFakeClient([]*Chunk{contentChunk("ok"), usageChunk(100, 10)})
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{
 		{Role: "system", Content: TextContent("sys")},
 		{Role: "assistant", ToolCalls: []ToolCall{{
@@ -911,11 +905,11 @@ func TestBrokenHistoryToolArgsFixedInSendViewOnly(t *testing.T) {
 func TestLoggerWriteFailureIsVisible(t *testing.T) {
 	t.Chdir(t.TempDir())
 	logger := &SessionLogger{Dir: t.TempDir(), Enabled: true}
-	logger.Start("sys", "")
+	logger.Start(testConfig(), "sys", "")
 	logger.Path = filepath.Join(t.TempDir(), "gone", "session-x.jsonl") // directory doesn't exist
 	io := newFakeIO()
 	client := newFakeClient([]*Chunk{contentChunk("hi"), usageChunk(100, 10)})
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	RunTurn(context.Background(), client, sess, "go", io, false)
@@ -931,8 +925,8 @@ func TestLoggerWriteFailureIsVisible(t *testing.T) {
 
 func TestBatchBudgetShrinksLargeParallelResults(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &TOOL_BATCH_MAX_CHARS)
-	TOOL_BATCH_MAX_CHARS = 4000
+	cfg := testConfig()
+	cfg.ToolBatchMaxChars = 4000
 	var aLines, bLines []string
 	for i := 0; i < 100; i++ {
 		aLines = append(aLines, fmt.Sprintf("aaaa%04d", i)+strings.Repeat("A", 90))
@@ -948,7 +942,7 @@ func TestBatchBudgetShrinksLargeParallelResults(t *testing.T) {
 		},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, cfg, client)
 	toolMsgs := messageByRole(sess.Messages, "tool")
 	total := 0
 	for _, m := range toolMsgs {
@@ -989,14 +983,14 @@ func TestBatchBudgetShrinksLargeParallelResults(t *testing.T) {
 
 func TestBatchBudgetSmallResultsUntouched(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &TOOL_BATCH_MAX_CHARS)
-	TOOL_BATCH_MAX_CHARS = 4000
+	cfg := testConfig()
+	cfg.ToolBatchMaxChars = 4000
 	mustWrite(t, "small.txt", "tiny")
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "read_file", `{"path":"small.txt"}`, "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	toolMsg := messageByRole(sess.Messages, "tool")[0]
 	if !strings.Contains(contentOfAny(toolMsg), "tiny") {
 		t.Fatalf("content: %q", contentOfAny(toolMsg))
@@ -1010,7 +1004,7 @@ func TestZeroUsageFallsBackToEstimate(t *testing.T) {
 	t.Chdir(t.TempDir())
 	io := newFakeIO()
 	client := newFakeClient([]*Chunk{contentChunk("hi")}) // no usage chunk
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	var ctxLines []string
@@ -1032,12 +1026,9 @@ func TestZeroUsageFallsBackToEstimate(t *testing.T) {
 
 func TestPressureUsesEstimateWhenUsageMissing(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &CTX_BUDGET)
-	saveGlobal(t, &PRESSURE_RATIO)
-	saveGlobal(t, &AUTO_COMPACT)
-	CTX_BUDGET = 200
-	PRESSURE_RATIO = 0.5
-	AUTO_COMPACT = true
+	cfg := testConfig()
+	cfg.CtxBudget = 200
+	cfg.AutoCompact = true
 	var lines []string
 	for i := 0; i < 200; i++ {
 		lines = append(lines, fmt.Sprintf("line%d ", i)+strings.Repeat("x", 40))
@@ -1048,7 +1039,7 @@ func TestPressureUsesEstimateWhenUsageMissing(t *testing.T) {
 		[]*Chunk{contentChunk("SNAPSHOT\nSNAPSHOT_COMPLETE"), usageChunk(150, 10)},
 	)
 	io := newFakeIO()
-	sess := NewSession("")
+	sess := NewSession(cfg, "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	if !io.hasLine("context pressure") && !io.hasLine("compact") {
@@ -1063,8 +1054,8 @@ func TestPressureUsesEstimateWhenUsageMissing(t *testing.T) {
 
 func TestSteerWithImageBuildsMultimodalMessage(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &MULTIMODAL)
-	MULTIMODAL = true
+	cfg := testConfig()
+	cfg.Multimodal = true
 	makeTestPNG(t, "steer-img.png")
 	mustWrite(t, "a.txt", "AAA")
 	io := newFakeIOWithSteers([]string{}, []string{"看下 steer-img.png 这张图"})
@@ -1072,7 +1063,7 @@ func TestSteerWithImageBuildsMultimodalMessage(t *testing.T) {
 		[]*Chunk{tcChunk(0, "read_file", `{"path": "a.txt"}`, "call_a"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done."), usageChunk(100, 10)},
 	)
-	sess := NewSession("")
+	sess := NewSession(cfg, "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", io, false)
 	var steerMsg *Message
@@ -1118,7 +1109,7 @@ func TestFakeClientRecordsDeepcopyOfMessages(t *testing.T) {
 		[]*Chunk{tcChunk(0, "read_file", `{"path":"a.txt"}`, "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	runGoTurn(t, client)
+	runGoTurn(t, testConfig(), client)
 	firstCallMsgs := client.Call(0).Messages
 	if len(firstCallMsgs) != 2 {
 		t.Fatalf("first call snapshot length: %d", len(firstCallMsgs))
@@ -1131,15 +1122,15 @@ func TestFakeClientRecordsDeepcopyOfMessages(t *testing.T) {
 }
 
 func TestNewRebuildsSystemPromptAtSessionBoundary(t *testing.T) {
-	dir := isolateHome(t)
+	cfg := isolateHome(t)
+	dir := cfg.Home
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &MODEL)
 	logger := &SessionLogger{Dir: dir, Enabled: true}
-	logger.Start("PROMPT-V1", "")
-	sess := NewSession("")
+	logger.Start(cfg, "PROMPT-V1", "")
+	sess := NewSession(cfg, "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("PROMPT-V1")}}
 	sess.Logger = logger
-	MODEL = "MODEL-AFTER-DETECT"
+	cfg.Model = "MODEL-AFTER-DETECT"
 	io := newFakeIO()
 	replLoop(nil, sess, io, newFakeReplInput("/new", "/exit"), "PROMPT-V1")
 	entries, err := os.ReadDir(filepath.Join(dir, "sessions"))
@@ -1191,8 +1182,9 @@ func TestSessionsAlternateProjectsNoContamination(t *testing.T) {
 	projB := filepath.Join(tmp, "proj-b")
 	_ = os.MkdirAll(projA, 0o755)
 	_ = os.MkdirAll(projB, 0o755)
-	sessA := NewSession(projA)
-	sessB := NewSession(projB)
+	cfg := testConfig()
+	sessA := NewSession(cfg, projA)
+	sessB := NewSession(cfg, projB)
 	call := `{"path": "out.txt", "content": "hello"}`
 	clientA := newFakeClient(
 		[]*Chunk{tcChunk(0, "write_file", call, "c0"), usageChunk(100, 10)},
@@ -1232,7 +1224,7 @@ func TestBashToolRunsInSessionRoot(t *testing.T) {
 	t.Chdir(t.TempDir())
 	proj := filepath.Join(t.TempDir(), "proj")
 	_ = os.MkdirAll(proj, 0o755)
-	sess := NewSession(proj)
+	sess := NewSession(testConfig(), proj)
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "bash", `{"command": "pwd"}`, "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
@@ -1248,7 +1240,7 @@ func TestConcurrentRunSameRootRejected(t *testing.T) {
 	t.Chdir(t.TempDir())
 	proj := filepath.Join(t.TempDir(), "proj")
 	_ = os.MkdirAll(proj, 0o755)
-	sess := NewSession(proj)
+	sess := NewSession(testConfig(), proj)
 	client := newFakeClient([]*Chunk{contentChunk("slow"), usageChunk(100, 10)})
 	client.delay = 100 * time.Millisecond
 	io1, io2 := newFakeIO(), newFakeIO()
@@ -1276,8 +1268,9 @@ func TestDifferentRootsRunConcurrently(t *testing.T) {
 	projB := filepath.Join(tmp, "pb")
 	_ = os.MkdirAll(projA, 0o755)
 	_ = os.MkdirAll(projB, 0o755)
-	sessA := NewSession(projA)
-	sessB := NewSession(projB)
+	cfg := testConfig()
+	sessA := NewSession(cfg, projA)
+	sessB := NewSession(cfg, projB)
 	clientA := newFakeClient([]*Chunk{contentChunk("a-done"), usageChunk(100, 10)})
 	clientB := newFakeClient([]*Chunk{contentChunk("b-done"), usageChunk(100, 10)})
 	var wg = make(chan struct{}, 2)
@@ -1306,7 +1299,7 @@ func TestAdhocRunTurnBackwardCompatible(t *testing.T) {
 		[]*Chunk{tcChunk(0, "write_file", call, "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
 	)
-	sess := runGoTurn(t, client)
+	sess := runGoTurn(t, testConfig(), client)
 	if _, err := os.Stat("legacy.txt"); err != nil {
 		t.Fatalf("write should land in process cwd: %v", err)
 	}
@@ -1317,7 +1310,7 @@ func TestAdhocRunTurnBackwardCompatible(t *testing.T) {
 
 func TestActiveRunsRegistryCleanedAfterTurn(t *testing.T) {
 	t.Chdir(t.TempDir())
-	sess := NewSession(t.TempDir())
+	sess := NewSession(testConfig(), t.TempDir())
 	for i := 0; i < 2; i++ {
 		client := newFakeClient([]*Chunk{contentChunk("ok"), usageChunk(100, 10)})
 		RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
@@ -1335,10 +1328,11 @@ func TestSessionModelAndBudgetPerProject(t *testing.T) {
 	tmp := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(tmp, "a"), 0o755)
 	_ = os.MkdirAll(filepath.Join(tmp, "b"), 0o755)
-	sessA := NewSession(filepath.Join(tmp, "a"))
+	cfg := testConfig()
+	sessA := NewSession(cfg, filepath.Join(tmp, "a"))
 	sessA.Model = "model-aaa"
 	sessA.CtxBudget = 1000
-	sessB := NewSession(filepath.Join(tmp, "b"))
+	sessB := NewSession(cfg, filepath.Join(tmp, "b"))
 	sessB.Model = "model-bbb"
 	sessB.CtxBudget = 2000
 	clientA := newFakeClient([]*Chunk{contentChunk("x"), usageChunk(100, 10)})
@@ -1357,7 +1351,7 @@ func TestCompactNotesWrittenUnderSessionRoot(t *testing.T) {
 	t.Chdir(t.TempDir())
 	proj := filepath.Join(t.TempDir(), "proj")
 	_ = os.MkdirAll(proj, 0o755)
-	sess := NewSession(proj)
+	sess := NewSession(testConfig(), proj)
 	client := newFakeClient([]*Chunk{contentChunk("SNAPSHOT\nSNAPSHOT_COMPLETE"), usageChunk(100, 10)})
 	RunTurn(context.Background(), client, sess, compactPrompt, newFakeIO(), true)
 	if _, err := os.Stat(filepath.Join(proj, "NOTES.md")); err != nil {
@@ -1372,8 +1366,9 @@ func TestCompactNotesWrittenUnderSessionRoot(t *testing.T) {
 }
 
 func TestSubagentDepthPerSessionNotGlobal(t *testing.T) {
-	s1 := NewSession(filepath.Join(t.TempDir(), "x1"))
-	s2 := NewSession(filepath.Join(t.TempDir(), "x2"))
+	cfg := testConfig()
+	s1 := NewSession(cfg, filepath.Join(t.TempDir(), "x1"))
+	s2 := NewSession(cfg, filepath.Join(t.TempDir(), "x2"))
 	s1.SubagentDepth = 1
 	if s2.SubagentDepth != 0 {
 		t.Fatalf("depth should be per-session")
@@ -1448,7 +1443,7 @@ func TestPrintModeIntermediateNarrationGoesToStderr(t *testing.T) {
 	)
 	pio, out, errb := newPrintIOBuffer()
 	logger := &SessionLogger{Dir: t.TempDir(), Enabled: false}
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	status := RunTurn(context.Background(), client, sess, "go", pio, false)
@@ -1475,7 +1470,7 @@ func TestPrintModeSubagentOutputNeverReachesStdout(t *testing.T) {
 	)
 	pio, out, errb := newPrintIOBuffer()
 	logger := &SessionLogger{Dir: t.TempDir(), Enabled: false}
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	status := RunTurn(context.Background(), client, sess, "go", pio, false)
@@ -1498,7 +1493,7 @@ func TestPrintMainReturnsCompletedAndStreamsOnlyContent(t *testing.T) {
 	client := newFakeClient([]*Chunk{reasoningChunk("secret reasoning", "reasoning_content"), contentChunk("answer"), usageChunk(100, 10)})
 	pio, out, errb := newPrintIOBuffer()
 	logger := &SessionLogger{Dir: t.TempDir(), Enabled: false}
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	sess.Logger = logger
 	status := RunTurn(context.Background(), client, sess, "go", pio, false)
@@ -1519,7 +1514,7 @@ func TestPrintMainReturnsCompletedAndStreamsOnlyContent(t *testing.T) {
 func TestRunTurnReturnsTerminalStatus(t *testing.T) {
 	t.Chdir(t.TempDir())
 	client := newFakeClient([]*Chunk{contentChunk("ok"), usageChunk(100, 10)})
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	status := RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
 	if status != "completed" {
@@ -1528,7 +1523,7 @@ func TestRunTurnReturnsTerminalStatus(t *testing.T) {
 }
 
 func TestRunTurnReturnsRejectedWhenRunActive(t *testing.T) {
-	sess := NewSession(t.TempDir())
+	sess := NewSession(testConfig(), t.TempDir())
 	activeRunInc(sess.Root)
 	defer activeRunDec(sess.Root)
 	client := newFakeClient([]*Chunk{contentChunk("ok"), usageChunk(100, 10)})
@@ -1549,7 +1544,7 @@ func TestRunTurnReturnsErrorAndPrintIOKeepsStdoutClean(t *testing.T) {
 		return nil, &apiError{kind: "APIError", msg: "boom"}
 	}
 	pio, out, errb := newPrintIOBuffer()
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	status := RunTurn(context.Background(), client, sess, "go", pio, false)
 	if status != "error" {
@@ -1581,7 +1576,7 @@ func TestRunTurnReturnsInterruptedWhenStreamCancelled(t *testing.T) {
 	client.hook = func(n int, req ChatRequest, c context.Context) (Stream, error) {
 		return &cancelImmediatelyStream{cancel: cancel}, nil
 	}
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	status := RunTurn(ctx, client, sess, "go", newFakeIO(), false)
 	if status != "interrupted" {
@@ -1591,10 +1586,10 @@ func TestRunTurnReturnsInterruptedWhenStreamCancelled(t *testing.T) {
 
 func TestRunTurnReturnsMaxIters(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &MAX_ITERS)
-	MAX_ITERS = 1
+	cfg := testConfig()
+	cfg.MaxIters = 1
 	client := newFakeClient([]*Chunk{tcChunk(0, "read_file", `{"path":"a.txt"}`, "c0"), usageChunk(100, 10)})
-	sess := NewSession("")
+	sess := NewSession(cfg, "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	status := RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
 	if status != "max_iters" {

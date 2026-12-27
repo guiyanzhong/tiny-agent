@@ -13,9 +13,9 @@ import (
 
 func TestCustomerWriteToOriginalRejected(t *testing.T) {
 	tmp := t.TempDir()
-	saveGlobal(t, &toolsCustomerMode)
-	toolsCustomerMode = true
-	out := strOfAny(RunTool(context.Background(), "write_file", map[string]any{"path": "doc.txt", "content": "x"}, tmp))
+	cfg := testConfig()
+	cfg.CustomerMode = true
+	out := strOfAny(RunTool(context.Background(), cfg, "write_file", map[string]any{"path": "doc.txt", "content": "x"}, tmp))
 	if !strings.HasPrefix(out, "Error") || !strings.Contains(out, "output") {
 		t.Fatalf("out: %q", out)
 	}
@@ -31,9 +31,9 @@ func TestCustomerWriteToOriginalRejected(t *testing.T) {
 
 func TestCustomerWriteUnderOutputAllowed(t *testing.T) {
 	tmp := t.TempDir()
-	saveGlobal(t, &toolsCustomerMode)
-	toolsCustomerMode = true
-	out := strOfAny(RunTool(context.Background(), "write_file", map[string]any{"path": "output/result.txt", "content": "x"}, tmp))
+	cfg := testConfig()
+	cfg.CustomerMode = true
+	out := strOfAny(RunTool(context.Background(), cfg, "write_file", map[string]any{"path": "output/result.txt", "content": "x"}, tmp))
 	if strings.HasPrefix(out, "Error") {
 		t.Fatalf("output write rejected: %q", out)
 	}
@@ -45,9 +45,9 @@ func TestCustomerWriteUnderOutputAllowed(t *testing.T) {
 func TestCustomerEditExistingOriginalRejected(t *testing.T) {
 	tmp := t.TempDir()
 	mustWrite(t, filepath.Join(tmp, "orig.txt"), "hello world")
-	saveGlobal(t, &toolsCustomerMode)
-	toolsCustomerMode = true
-	out := strOfAny(RunTool(context.Background(), "edit_file",
+	cfg := testConfig()
+	cfg.CustomerMode = true
+	out := strOfAny(RunTool(context.Background(), cfg, "edit_file",
 		map[string]any{"path": "orig.txt", "old_string": "world", "new_string": "x"}, tmp))
 	if !strings.HasPrefix(out, "Error") {
 		t.Fatalf("edit should be rejected: %q", out)
@@ -55,8 +55,8 @@ func TestCustomerEditExistingOriginalRejected(t *testing.T) {
 	if got := mustRead(t, filepath.Join(tmp, "orig.txt")); got != "hello world" {
 		t.Fatalf("original mutated: %q", got)
 	}
-	toolsCustomerMode = false
-	readOut := strOfAny(RunTool(context.Background(), "read_file", map[string]any{"path": "orig.txt"}, tmp))
+	cfg.CustomerMode = false
+	readOut := strOfAny(RunTool(context.Background(), cfg, "read_file", map[string]any{"path": "orig.txt"}, tmp))
 	if !strings.Contains(readOut, "hello") {
 		t.Fatalf("reads should remain unrestricted: %q", readOut)
 	}
@@ -64,9 +64,9 @@ func TestCustomerEditExistingOriginalRejected(t *testing.T) {
 
 func TestCustomerDocxOutputConfined(t *testing.T) {
 	tmp := t.TempDir()
-	saveGlobal(t, &toolsCustomerMode)
-	toolsCustomerMode = true
-	out := strOfAny(RunTool(context.Background(), "docx_replace",
+	cfg := testConfig()
+	cfg.CustomerMode = true
+	out := strOfAny(RunTool(context.Background(), cfg, "docx_replace",
 		map[string]any{"source": "in.docx", "output": "out.docx", "replacements": "[]"}, tmp))
 	if !strings.HasPrefix(out, "Error") {
 		t.Fatalf("unknown tool should error: %q", out)
@@ -74,13 +74,14 @@ func TestCustomerDocxOutputConfined(t *testing.T) {
 }
 
 func TestCustomerModeRemovesBashFromSpec(t *testing.T) {
+	cfg := testConfig()
 	namesBefore := []string{}
-	for _, s := range TOOLS_SPEC {
+	for _, s := range cfg.ToolsSpec {
 		namesBefore = append(namesBefore, s.Function.Name)
 	}
-	EnableCustomerMode()
+	cfg.EnableCustomerMode()
 	names := []string{}
-	for _, s := range TOOLS_SPEC {
+	for _, s := range cfg.ToolsSpec {
 		names = append(names, s.Function.Name)
 	}
 	if containsStr(names, "bash") {
@@ -89,9 +90,9 @@ func TestCustomerModeRemovesBashFromSpec(t *testing.T) {
 	if !containsStr(names, "write_file") {
 		t.Fatalf("write tools must be retained")
 	}
-	DisableCustomerMode()
+	cfg.DisableCustomerMode()
 	namesAfter := []string{}
-	for _, s := range TOOLS_SPEC {
+	for _, s := range cfg.ToolsSpec {
 		namesAfter = append(namesAfter, s.Function.Name)
 	}
 	if !equalStrings(namesBefore, namesAfter) {
@@ -101,9 +102,10 @@ func TestCustomerModeRemovesBashFromSpec(t *testing.T) {
 
 func TestCustomerBashDispatchRejectedEvenIfCalled(t *testing.T) {
 	tmp := t.TempDir()
-	EnableCustomerMode()
-	defer DisableCustomerMode()
-	out := strOfAny(RunTool(context.Background(), "bash", map[string]any{"command": "echo hi"}, tmp))
+	cfg := testConfig()
+	cfg.EnableCustomerMode()
+	defer cfg.DisableCustomerMode()
+	out := strOfAny(RunTool(context.Background(), cfg, "bash", map[string]any{"command": "echo hi"}, tmp))
 	if !strings.Contains(out, "Error") {
 		t.Fatalf("bash should be refused: %q", out)
 	}
@@ -111,10 +113,11 @@ func TestCustomerBashDispatchRejectedEvenIfCalled(t *testing.T) {
 
 func TestCustomerModeNormalModeUnaffected(t *testing.T) {
 	tmp := t.TempDir()
-	if toolsCustomerMode {
+	cfg := testConfig()
+	if cfg.CustomerMode {
 		t.Fatalf("customer mode should be off by default")
 	}
-	out := strOfAny(RunTool(context.Background(), "write_file", map[string]any{"path": "anywhere.txt", "content": "x"}, tmp))
+	out := strOfAny(RunTool(context.Background(), cfg, "write_file", map[string]any{"path": "anywhere.txt", "content": "x"}, tmp))
 	if strings.HasPrefix(out, "Error") {
 		t.Fatalf("normal write rejected: %q", out)
 	}
@@ -131,12 +134,13 @@ func TestChinesePathsRoundtrip(t *testing.T) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out := strOfAny(RunTool(context.Background(), "write_file",
+	cfg := testConfig()
+	out := strOfAny(RunTool(context.Background(), cfg, "write_file",
 		map[string]any{"path": "输出/结果.txt", "content": "金额正确"}, root))
 	if strings.HasPrefix(out, "Error") {
 		t.Fatalf("write failed: %q", out)
 	}
-	readOut := strOfAny(RunTool(context.Background(), "read_file", map[string]any{"path": "输出/结果.txt"}, root))
+	readOut := strOfAny(RunTool(context.Background(), cfg, "read_file", map[string]any{"path": "输出/结果.txt"}, root))
 	if !strings.Contains(readOut, "金额正确") {
 		t.Fatalf("read back: %q", readOut)
 	}

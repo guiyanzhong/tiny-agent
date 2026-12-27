@@ -140,7 +140,8 @@ func TestListingReadsIndexOnly(t *testing.T) {
 func TestWriteToolAutoRegisters(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root, _ := os.Getwd()
-	sess := NewSession(root)
+	cfg := testConfig()
+	sess := NewSession(cfg, root)
 	var events []map[string]any
 	sess.Subscribers = append(sess.Subscribers, func(ev map[string]any) { events = append(events, ev) })
 	client := newFakeClient(
@@ -172,7 +173,7 @@ func TestWriteToolAutoRegisters(t *testing.T) {
 func TestBashGeneratedFilesRegistered(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root, _ := os.Getwd()
-	sess := NewSession(root)
+	sess := NewSession(testConfig(), root)
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "bash", `{"command": "echo data > script-output.csv"}`, "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
@@ -206,7 +207,7 @@ func TestBashScanIgnoresNoiseAndStore(t *testing.T) {
 	old := time.Now().Add(-3600 * time.Second)
 	_ = os.Chtimes(pre, old, old)
 
-	sess := NewSession(root)
+	sess := NewSession(testConfig(), root)
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "bash", `{"command": "true"}`, "c0"), usageChunk(100, 10)},
 		[]*Chunk{contentChunk("done"), usageChunk(100, 10)},
@@ -229,11 +230,11 @@ func TestBashScanIgnoresNoiseAndStore(t *testing.T) {
 func TestUserImageStoredAsRefNotInline(t *testing.T) {
 	t.Chdir(t.TempDir())
 	root, _ := os.Getwd()
-	saveGlobal(t, &MULTIMODAL)
-	MULTIMODAL = true
+	cfg := testConfig()
+	cfg.Multimodal = true
 	img := filepath.Join(root, "photo.png")
 	makeTestPNG(t, img)
-	msg := buildUserMessage("看这 photo.png", root)
+	msg := buildUserMessage(cfg, "看这 photo.png", root)
 	parts := msg.Content.Parts
 	var ref *ImageRef
 	for _, p := range parts {

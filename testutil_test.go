@@ -17,28 +17,31 @@ func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "tiny-agent-test-home-")
 	if err == nil {
 		_ = os.Setenv("TINY_AGENT_HOME", dir)
-		TINY_AGENT_DIR = dir
 	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
 
-// saveGlobal snapshots a package-level variable and restores it at test cleanup.
-func saveGlobal[T any](t *testing.T, p *T) {
-	t.Helper()
-	old := *p
-	t.Cleanup(func() { *p = old })
+// testConfig builds a fresh Config for a test (honours TINY_AGENT_HOME from the env / TestMain).
+func testConfig() *Config {
+	cfg, err := loadConfig()
+	if err != nil {
+		panic("testConfig: " + err.Error())
+	}
+	return cfg
 }
 
-// isolateHome gives the test a private TINY_AGENT_DIR / TINY_AGENT_HOME.
-func isolateHome(t *testing.T) string {
+// isolateHome gives the test a private TINY_AGENT_HOME (cfg.Home points at it).
+func isolateHome(t *testing.T) *Config {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "agent-home")
 	t.Setenv("TINY_AGENT_HOME", dir)
-	saveGlobal(t, &TINY_AGENT_DIR)
-	TINY_AGENT_DIR = dir
-	return dir
+	cfg := testConfig()
+	if cfg.Home != dir {
+		t.Fatalf("isolateHome: cfg.Home = %q, want %q", cfg.Home, dir)
+	}
+	return cfg
 }
 
 // ---------- chunk builders ----------
@@ -227,9 +230,9 @@ func newPrintIOBuffer() (*printIO, *bytes.Buffer, *bytes.Buffer) {
 // ---------- misc test helpers ----------
 
 // runGoTurn runs one plain turn ("go") against a fresh session rooted at the cwd.
-func runGoTurn(t *testing.T, client ChatClient) *Session {
+func runGoTurn(t *testing.T, cfg *Config, client ChatClient) *Session {
 	t.Helper()
-	sess := NewSession("")
+	sess := NewSession(cfg, "")
 	sess.Messages = []Message{{Role: "system", Content: TextContent("sys")}}
 	RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
 	return sess

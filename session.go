@@ -3,6 +3,7 @@ package main
 // session.go: session ledger (jsonl), state ownership (Session/Run), events, message helpers.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -138,7 +139,7 @@ type SessionLogger struct {
 }
 
 // Start creates a session file and writes the meta line (including working directory root) + system message.
-func (l *SessionLogger) Start(systemPrompt, root string) {
+func (l *SessionLogger) Start(cfg *Config, systemPrompt, root string) {
 	if !l.Enabled {
 		return
 	}
@@ -149,9 +150,9 @@ func (l *SessionLogger) Start(systemPrompt, root string) {
 	meta := map[string]any{
 		"type":       "meta",
 		"ts":         nowSeconds(),
-		"model":      MODEL,
-		"base_url":   BASE_URL,
-		"ctx_budget": CTX_BUDGET,
+		"model":      cfg.Model,
+		"base_url":   cfg.BaseURL,
+		"ctx_budget": cfg.CtxBudget,
 		"root":       root,
 	}
 	l.writeObj(meta)
@@ -473,9 +474,6 @@ type Status struct {
 	TotalCached      int
 }
 
-// STATUS is the module-level status used by CLI runs.
-var STATUS = &Status{}
-
 func adoptRunUsage(status *Status, u runUsageData) {
 	status.TotalRounds++
 	status.TotalCalls += u.Steps
@@ -507,10 +505,14 @@ type Session struct {
 	SubagentDepth int
 	Subscribers   []func(map[string]any)
 	Run           *Run
+
+	Cfg *Config
+	// dispatch lets tests substitute the tool dispatcher (nil = the default dispatcher).
+	dispatch func(ctx context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any
 }
 
 // NewSession builds a session rooted at the given directory ("" = process cwd).
-func NewSession(root string) *Session {
+func NewSession(cfg *Config, root string) *Session {
 	if root == "" {
 		if wd, err := os.Getwd(); err == nil {
 			root = wd
@@ -519,7 +521,7 @@ func NewSession(root string) *Session {
 	if abs, err := filepath.Abs(root); err == nil {
 		root = abs
 	}
-	return &Session{Root: root, Model: MODEL, CtxBudget: CTX_BUDGET, Status: &Status{}}
+	return &Session{Root: root, Model: cfg.Model, CtxBudget: cfg.CtxBudget, Status: &Status{}, Cfg: cfg}
 }
 
 // AddSteer queues a steering message during a run.

@@ -111,16 +111,18 @@ func apiErrorText(err error) string {
 }
 
 type httpChatClient struct {
-	baseURL string
-	apiKey  string
-	http    *http.Client
+	baseURL   string
+	apiKey    string
+	extraBody map[string]any
+	http      *http.Client
 }
 
-func newChatClient(baseURL, apiKey string) *httpChatClient {
+func newChatClient(baseURL, apiKey string, extraBody map[string]any) *httpChatClient {
 	return &httpChatClient{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		apiKey:  apiKey,
-		http:    &http.Client{Timeout: 600 * time.Second},
+		baseURL:   strings.TrimRight(baseURL, "/"),
+		apiKey:    apiKey,
+		extraBody: extraBody,
+		http:      &http.Client{Timeout: 600 * time.Second},
 	}
 }
 
@@ -134,7 +136,7 @@ func (c *httpChatClient) CreateStream(ctx context.Context, req ChatRequest) (Str
 	if req.Tools != nil {
 		body["tools"] = req.Tools
 	}
-	for k, v := range EXTRA_BODY {
+	for k, v := range c.extraBody {
 		body[k] = v
 	}
 	payload, err := marshalNoEscape(body)

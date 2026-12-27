@@ -49,7 +49,7 @@ func countStr(list []string, s string) int {
 
 func TestEventEnvelopeAndSeq(t *testing.T) {
 	t.Chdir(t.TempDir())
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	evp := collectEvents(sess)
 	client := newFakeClient([]*Chunk{contentChunk("hi"), usageChunk(100, 10)})
 	RunTurn(context.Background(), client, sess, "go", newFakeIO(), false)
@@ -84,7 +84,7 @@ func TestEventEnvelopeAndSeq(t *testing.T) {
 
 func TestEventsCoverTextToolProgressTerminal(t *testing.T) {
 	t.Chdir(t.TempDir())
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	evp := collectEvents(sess)
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "write_file", `{"path": "x.txt", "content": "v"}`, "c0"), usageChunk(100, 10)},
@@ -129,7 +129,7 @@ func TestEventsCoverTextToolProgressTerminal(t *testing.T) {
 
 func TestFileDeliveredOnWriteSuccess(t *testing.T) {
 	t.Chdir(t.TempDir())
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	evp := collectEvents(sess)
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "write_file", `{"path": "delivered.txt", "content": "v"}`, "c0"), usageChunk(100, 10)},
@@ -177,7 +177,7 @@ func TestReplayDeterminism(t *testing.T) {
 	build := func(n int) ([]map[string]any, string) {
 		proj := t.TempDir()
 		_ = n
-		sess := NewSession(proj)
+		sess := NewSession(testConfig(), proj)
 		evp := collectEvents(sess)
 		client := newFakeClient(
 			[]*Chunk{contentChunk("part1 "), tcChunk(0, "write_file", `{"path": "r.txt", "content": "v"}`, "c0"), usageChunk(100, 10)},
@@ -197,7 +197,7 @@ func TestReplayDeterminism(t *testing.T) {
 
 func TestCancelTerminatesWithInterrupted(t *testing.T) {
 	t.Chdir(t.TempDir())
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	evp := collectEvents(sess)
 	client := newFakeClient([]*Chunk{contentChunk("slow"), usageChunk(100, 10)})
 	client.delay = 50 * time.Millisecond
@@ -219,7 +219,7 @@ func TestCancelTerminatesWithInterrupted(t *testing.T) {
 
 func TestAPIErrorTerminatesWithError(t *testing.T) {
 	t.Chdir(t.TempDir())
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	evp := collectEvents(sess)
 	client := newFakeClient()
 	client.hook = func(n int, req ChatRequest, ctx context.Context) (Stream, error) {
@@ -243,7 +243,7 @@ func TestAPIErrorTerminatesWithError(t *testing.T) {
 
 func TestToolCrashEndEventStillEmitted(t *testing.T) {
 	t.Chdir(t.TempDir())
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	evp := collectEvents(sess)
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "no_such_tool", `{"command": "echo hi"}`, "c0"), usageChunk(100, 10)},
@@ -273,7 +273,7 @@ func TestParallelToolsEachGetEvents(t *testing.T) {
 	t.Chdir(t.TempDir())
 	mustWrite(t, "a.txt", "A")
 	mustWrite(t, "b.txt", "B")
-	sess := NewSession("")
+	sess := NewSession(testConfig(), "")
 	evp := collectEvents(sess)
 	client := newFakeClient(
 		[]*Chunk{tcChunk(0, "read_file", `{"path":"a.txt"}`, "c0"), tcChunk(1, "read_file", `{"path":"b.txt"}`, "c1"), usageChunk(100, 10)},

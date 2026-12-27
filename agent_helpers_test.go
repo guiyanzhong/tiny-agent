@@ -95,7 +95,7 @@ func TestRunToolCallsParallelOrderAndSpeed(t *testing.T) {
 	}
 	var results []Message
 	t0 := time.Now()
-	status := runToolCalls(context.Background(), nil, tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, nil)
+	status := runToolCalls(context.Background(), nil, testConfig(), tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, nil)
 	dt := time.Since(t0)
 	if status != "ok" {
 		t.Fatalf("status = %s", status)
@@ -121,7 +121,7 @@ func TestRunToolCallsBadJSONFallsBackSerial(t *testing.T) {
 		tcOf("ok", "read_file", `{"path": "x.txt"}`),
 	}
 	var results []Message
-	runToolCalls(context.Background(), nil, tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, nil)
+	runToolCalls(context.Background(), nil, testConfig(), tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, nil)
 	if !strings.Contains(contentOfAny(results[0]), "not valid JSON") {
 		t.Fatalf("bad json result: %q", contentOfAny(results[0]))
 	}
@@ -137,7 +137,7 @@ func TestRunToolCallsMixedBatchSerial(t *testing.T) {
 		tcOf("w", "write_file", `{"path": "x.txt", "content": "v"}`),
 	}
 	var results []Message
-	runToolCalls(context.Background(), nil, tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, nil)
+	runToolCalls(context.Background(), nil, testConfig(), tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, nil)
 	if !strings.HasPrefix(contentOfAny(results[1]), "Wrote") {
 		t.Fatalf("write result: %q", contentOfAny(results[1]))
 	}
@@ -148,13 +148,13 @@ func TestRunToolCallsMixedBatchSerial(t *testing.T) {
 
 func TestRunToolCallsRunaway(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &REPEAT_LIMIT)
-	REPEAT_LIMIT = 2
+	cfg := testConfig()
+	cfg.RepeatLimit = 2
 	tcs := []ToolCall{
 		tcOf("a", "bash", `{"command": "ls"}`),
 		tcOf("b", "bash", `{"command": "ls"}`),
 	}
-	if status := runToolCalls(context.Background(), nil, tcs, map[string]int{}, func(m Message) {}, nil, nil); status != "runaway" {
+	if status := runToolCalls(context.Background(), nil, cfg, tcs, map[string]int{}, func(m Message) {}, nil, nil); status != "runaway" {
 		t.Fatalf("status = %s", status)
 	}
 }
@@ -165,8 +165,8 @@ func TestRunToolCallsInterruptKeepsProtocol(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := 0
-	saveGlobal(t, &dispatchToolHook)
-	dispatchToolHook = func(c context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any {
+	sess := NewSession(testConfig(), "")
+	sess.dispatch = func(c context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any {
 		n++
 		if n == 2 {
 			cancel()
@@ -179,7 +179,7 @@ func TestRunToolCallsInterruptKeepsProtocol(t *testing.T) {
 		tcOf("c2", "write_file", `{"path": "c.txt", "content": "x"}`),
 	}
 	var results []Message
-	status := runToolCalls(ctx, nil, tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, nil)
+	status := runToolCalls(ctx, nil, sess.Cfg, tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, sess)
 	if status != "interrupted" {
 		t.Fatalf("status = %s", status)
 	}
@@ -198,8 +198,8 @@ func TestRunToolCallsInterruptDuringParse(t *testing.T) {
 	t.Chdir(t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	saveGlobal(t, &dispatchToolHook)
-	dispatchToolHook = func(c context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any {
+	sess := NewSession(testConfig(), "")
+	sess.dispatch = func(c context.Context, client ChatClient, name string, args map[string]any, out IO, session *Session) any {
 		cancel()
 		return "r"
 	}
@@ -208,7 +208,7 @@ func TestRunToolCallsInterruptDuringParse(t *testing.T) {
 		tcOf("c1", "read_file", `{"path": "b"}`),
 	}
 	var results []Message
-	status := runToolCalls(ctx, nil, tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, nil)
+	status := runToolCalls(ctx, nil, sess.Cfg, tcs, map[string]int{}, func(m Message) { results = append(results, m) }, nil, sess)
 	if status != "interrupted" {
 		t.Fatalf("status = %s", status)
 	}
@@ -317,14 +317,15 @@ func TestLoadSkill(t *testing.T) {
 	tmp := t.TempDir()
 	root := filepath.Join(tmp, "skills")
 	mkSkill(t, root, "audit", "audit desc", "")
-	availableSkills = map[string]skillEntry{}
+	cfg := testConfig()
+	cfg.skills = map[string]skillEntry{}
 	for _, sk := range scanSkillsDir(root) {
-		availableSkills[sk.name] = skillEntry{path: sk.path, description: sk.description, source: "test"}
+		cfg.skills[sk.name] = skillEntry{path: sk.path, description: sk.description, source: "test"}
 	}
-	if out := loadSkill("nope"); !strings.Contains(out, "Error: unknown skill") {
+	if out := cfg.loadSkill("nope"); !strings.Contains(out, "Error: unknown skill") {
 		t.Fatalf("unknown: %q", out)
 	}
-	out := loadSkill("audit")
+	out := cfg.loadSkill("audit")
 	if !strings.Contains(out, "Loaded skill 'audit'") || !strings.Contains(out, "# body") {
 		t.Fatalf("load: %q", out)
 	}
@@ -337,14 +338,15 @@ func TestSkillCatalogProjectRoot(t *testing.T) {
 	tmp := t.TempDir()
 	project := filepath.Join(tmp, "proj")
 	mkSkill(t, filepath.Join(project, ".tiny-agent", "skills"), "proj-skill", "project scoped skill", "")
-	text := skillCatalog(project)
+	cfg := testConfig()
+	text := cfg.skillCatalog(project)
 	if !strings.Contains(text, "proj-skill") || !strings.Contains(text, "[project]") {
 		t.Fatalf("catalog: %q", text)
 	}
-	if availableSkills["proj-skill"].source != "project" {
-		t.Fatalf("source: %q", availableSkills["proj-skill"].source)
+	if cfg.skills["proj-skill"].source != "project" {
+		t.Fatalf("source: %q", cfg.skills["proj-skill"].source)
 	}
-	if out := loadSkill("proj-skill"); !strings.Contains(out, "Loaded skill 'proj-skill' from project") {
+	if out := cfg.loadSkill("proj-skill"); !strings.Contains(out, "Loaded skill 'proj-skill' from project") {
 		t.Fatalf("load: %q", out)
 	}
 }
@@ -352,7 +354,8 @@ func TestSkillCatalogProjectRoot(t *testing.T) {
 func TestSkillCatalogDefaultsToCwd(t *testing.T) {
 	t.Chdir(t.TempDir())
 	mkSkill(t, filepath.Join(".tiny-agent", "skills"), "cwd-skill", "cwd scoped skill", "")
-	if text := skillCatalog(""); !strings.Contains(text, "cwd-skill") {
+	cfg := testConfig()
+	if text := cfg.skillCatalog(""); !strings.Contains(text, "cwd-skill") {
 		t.Fatalf("catalog: %q", text)
 	}
 }
@@ -361,8 +364,9 @@ func TestSkillCatalogDefaultsToCwd(t *testing.T) {
 
 func TestSessionLoggerRoundtrip(t *testing.T) {
 	dir := t.TempDir()
+	cfg := testConfig()
 	log := &SessionLogger{Dir: dir, Enabled: true}
-	log.Start("sys prompt", "")
+	log.Start(cfg, "sys prompt", "")
 	log.Message(Message{Role: "user", Content: TextContent("真实问题")}, false)
 	assistant := Message{
 		Role: "assistant", Content: TextContent("回答"), Reasoning: "思考",
@@ -370,7 +374,7 @@ func TestSessionLoggerRoundtrip(t *testing.T) {
 	}
 	log.Message(assistant, false)
 	meta, msgs := log.Load(log.Path)
-	if meta["model"] != MODEL {
+	if meta["model"] != cfg.Model {
 		t.Fatalf("meta model: %v", meta["model"])
 	}
 	if !equalStrings(rolesOf(msgs), []string{"system", "user", "assistant"}) {
@@ -387,8 +391,9 @@ func TestSessionLoggerRoundtrip(t *testing.T) {
 func TestSessionLoggerMultimodalPreviewAndLoad(t *testing.T) {
 	t.Chdir(t.TempDir())
 	dir, _ := os.Getwd()
+	cfg := testConfig()
 	log := &SessionLogger{Dir: dir, Enabled: true}
-	log.Start("sys prompt", "")
+	log.Start(cfg, "sys prompt", "")
 	imageOnly := PartsContent(ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:image/png;base64,AA"}})
 	mixed := PartsContent(
 		ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:image/png;base64,BB"}},
@@ -407,7 +412,7 @@ func TestSessionLoggerMultimodalPreviewAndLoad(t *testing.T) {
 	}
 
 	log2 := &SessionLogger{Dir: filepath.Join(dir, "other"), Enabled: true}
-	log2.Start("sys prompt", "")
+	log2.Start(cfg, "sys prompt", "")
 	log2.Message(Message{Role: "user", Content: mixed}, false)
 	if got := log2.Preview(log2.Path, 70); got != "看图核对 [images × 1]" {
 		t.Fatalf("preview2: %q", got)
@@ -416,8 +421,9 @@ func TestSessionLoggerMultimodalPreviewAndLoad(t *testing.T) {
 
 func TestMultimodalSessionSurvivesEmptyCleanup(t *testing.T) {
 	dir := t.TempDir()
+	cfg := testConfig()
 	log := &SessionLogger{Dir: dir, Enabled: true}
-	log.Start("sys", "")
+	log.Start(cfg, "sys", "")
 	log.Message(Message{Role: "user", Content: PartsContent(
 		ContentPart{Type: "text"},
 		ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:image/png;base64,AA"}},
@@ -458,8 +464,9 @@ func TestCorruptSessionIsUnknownNotEmptyCleanup(t *testing.T) {
 
 func TestInjectedUserMessageDoesNotCountAsRealInput(t *testing.T) {
 	dir := t.TempDir()
+	cfg := testConfig()
 	log := &SessionLogger{Dir: dir, Enabled: true}
-	log.Start("sys", "")
+	log.Start(cfg, "sys", "")
 	log.Message(Message{Role: "user", Content: TextContent("Continue from summary")}, true)
 	if got := log.Preview(log.Path, 70); got != "" {
 		t.Fatalf("preview: %q", got)
@@ -499,13 +506,14 @@ func TestEchoMessagesMultimodalAndInjected(t *testing.T) {
 }
 
 func TestSessionCleanup(t *testing.T) {
+	cfg := testConfig()
 	dirA := filepath.Join(t.TempDir(), "a")
 	dirB := filepath.Join(t.TempDir(), "b")
 	log := &SessionLogger{Dir: dirA, Enabled: true}
-	log.Start("sys", "")
+	log.Start(cfg, "sys", "")
 	log.Message(Message{Role: "user", Content: TextContent("有内容")}, false)
 	empty := &SessionLogger{Dir: dirB, Enabled: true}
-	empty.Start("sys", "")
+	empty.Start(cfg, "sys", "")
 	if err := os.MkdirAll(filepath.Join(dirA, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +543,7 @@ func TestSessionCleanup(t *testing.T) {
 
 func TestSessionLoggerDisabled(t *testing.T) {
 	log := &SessionLogger{Dir: t.TempDir(), Enabled: false}
-	log.Start("sys", "")
+	log.Start(testConfig(), "sys", "")
 	if log.Path != "" {
 		t.Fatalf("disabled logger must not create a path")
 	}
@@ -551,7 +559,8 @@ func TestAgentsMdStarterDoesNotShadowRoot(t *testing.T) {
 	}
 	mustWrite(t, ".tiny-agent/AGENTS.md", agentsStarter)
 	mustWrite(t, "AGENTS.md", "项目约定:先跑测试再提交")
-	out := loadAgentsMd("")
+	cfg := testConfig()
+	out := cfg.loadAgentsMd("")
 	if !strings.Contains(out, "项目约定") || !strings.Contains(out, "AGENTS.md") {
 		t.Fatalf("root AGENTS.md should be loaded: %q", out)
 	}
@@ -565,7 +574,8 @@ func TestAgentsMdRealUserContentShadowsRoot(t *testing.T) {
 	}
 	mustWrite(t, ".tiny-agent/AGENTS.md", "覆盖级约定")
 	mustWrite(t, "AGENTS.md", "根级约定")
-	out := loadAgentsMd("")
+	cfg := testConfig()
+	out := cfg.loadAgentsMd("")
 	if !strings.Contains(out, "覆盖级约定") || strings.Contains(out, "根级约定") {
 		t.Fatalf("priority: %q", out)
 	}
@@ -573,22 +583,22 @@ func TestAgentsMdRealUserContentShadowsRoot(t *testing.T) {
 
 func TestAgentsMdOnlyStarterNotLoaded(t *testing.T) {
 	t.Chdir(t.TempDir())
-	isolateHome(t)
+	cfg := isolateHome(t)
 	if err := os.MkdirAll(".tiny-agent", 0o755); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, ".tiny-agent/AGENTS.md", agentsStarter)
-	if out := loadAgentsMd(""); out != "" {
+	if out := cfg.loadAgentsMd(""); out != "" {
 		t.Fatalf("starter must not enter the prompt: %q", out)
 	}
 }
 
 func TestGlobalMemoryIsAppendedToSystemPrompt(t *testing.T) {
 	t.Chdir(t.TempDir())
-	dir := isolateHome(t)
-	_ = os.MkdirAll(dir, 0o755)
-	mustWrite(t, filepath.Join(dir, "MEMORY.md"), "- prefers pytest over unittest [source: s1; added: 2026-12-25]\n")
-	out := systemPrompt("")
+	cfg := isolateHome(t)
+	_ = os.MkdirAll(cfg.Home, 0o755)
+	mustWrite(t, filepath.Join(cfg.Home, "MEMORY.md"), "- prefers pytest over unittest [source: s1; added: 2026-12-25]\n")
+	out := cfg.SystemPrompt("")
 	if !strings.Contains(out, "prefers pytest over unittest") || !strings.Contains(out, "MEMORY.md") {
 		t.Fatalf("memory not in prompt")
 	}
@@ -596,10 +606,10 @@ func TestGlobalMemoryIsAppendedToSystemPrompt(t *testing.T) {
 
 func TestGlobalMemoryIsCapped(t *testing.T) {
 	t.Chdir(t.TempDir())
-	dir := isolateHome(t)
-	_ = os.MkdirAll(dir, 0o755)
-	mustWrite(t, filepath.Join(dir, "MEMORY.md"), strings.Repeat("x", memoryMaxChars*2))
-	out := loadGlobalMemory()
+	cfg := isolateHome(t)
+	_ = os.MkdirAll(cfg.Home, 0o755)
+	mustWrite(t, filepath.Join(cfg.Home, "MEMORY.md"), strings.Repeat("x", memoryMaxChars*2))
+	out := cfg.loadGlobalMemory()
 	if !strings.Contains(out, "truncated") {
 		t.Fatalf("expected truncation notice: %q", out[:100])
 	}
@@ -609,23 +619,22 @@ func TestGlobalMemoryIsCapped(t *testing.T) {
 }
 
 func TestGlobalMemoryAbsentIsEmpty(t *testing.T) {
-	isolateHome(t)
-	if out := loadGlobalMemory(); out != "" {
+	cfg := isolateHome(t)
+	if out := cfg.loadGlobalMemory(); out != "" {
 		t.Fatalf("absent memory should be empty: %q", out)
 	}
 }
 
 func TestGlobalMemoryCanBeDisabled(t *testing.T) {
 	t.Chdir(t.TempDir())
-	dir := isolateHome(t)
-	_ = os.MkdirAll(dir, 0o755)
-	mustWrite(t, filepath.Join(dir, "MEMORY.md"), "- secret preference [source: s1; added: 2026-12-25]\n")
-	saveGlobal(t, &MEMORY_ENABLED)
-	MEMORY_ENABLED = false
-	if out := loadGlobalMemory(); out != "" {
+	cfg := isolateHome(t)
+	_ = os.MkdirAll(cfg.Home, 0o755)
+	mustWrite(t, filepath.Join(cfg.Home, "MEMORY.md"), "- secret preference [source: s1; added: 2026-12-25]\n")
+	cfg.MemoryEnabled = false
+	if out := cfg.loadGlobalMemory(); out != "" {
 		t.Fatalf("disabled memory should be empty: %q", out)
 	}
-	prompt := systemPrompt("")
+	prompt := cfg.SystemPrompt("")
 	if strings.Contains(prompt, "secret preference") || strings.Contains(prompt, "MEMORY.md") {
 		t.Fatalf("disabled memory leaked into prompt")
 	}

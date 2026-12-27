@@ -37,13 +37,14 @@ func mustRead(t *testing.T, path string) string {
 
 func TestWriteAndReadFile(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if out := writeFile("a/b/x.txt", "hello", ""); !strings.HasPrefix(out, "Wrote 5 chars") {
+	cfg := testConfig()
+	if out := writeFile(cfg, "a/b/x.txt", "hello", ""); !strings.HasPrefix(out, "Wrote 5 chars") {
 		t.Fatalf("writeFile: %q", out)
 	}
 	if got := mustRead(t, "a/b/x.txt"); got != "hello" {
 		t.Fatalf("read back %q", got)
 	}
-	out := readFile("a/b/x.txt", 1, READ_DEFAULT_LIMIT, nil, nil, "")
+	out := readFile("a/b/x.txt", 1, cfg.ReadDefaultLimit, nil, nil, "")
 	if !strings.Contains(out, "hello") || !strings.Contains(out, "1\thello") {
 		t.Fatalf("readFile: %q", out)
 	}
@@ -55,7 +56,7 @@ func TestReadFilePagingAndLineNumbers(t *testing.T) {
 	for i := 1; i <= 100; i++ {
 		lines = append(lines, fmt.Sprintf("line%d", i))
 	}
-	writeFile("big.txt", strings.Join(lines, "\n"), "")
+	writeFile(testConfig(), "big.txt", strings.Join(lines, "\n"), "")
 	out := readFile("big.txt", 51, 10, nil, nil, "")
 	if !strings.Contains(out, " 51\tline51") || !strings.Contains(out, " 60\tline60") {
 		t.Fatalf("paging head: %q", out)
@@ -70,15 +71,15 @@ func TestReadFilePagingAndLineNumbers(t *testing.T) {
 
 func TestReadFileMissing(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if out := readFile("nope.txt", 1, READ_DEFAULT_LIMIT, nil, nil, ""); !strings.HasPrefix(out, "Error:") {
+	if out := readFile("nope.txt", 1, testConfig().ReadDefaultLimit, nil, nil, ""); !strings.HasPrefix(out, "Error:") {
 		t.Fatalf("want error, got %q", out)
 	}
 }
 
 func TestReadFileLongLineTruncated(t *testing.T) {
 	t.Chdir(t.TempDir())
-	writeFile("long.txt", strings.Repeat("x", READ_MAX_LINE_CHARS+50), "")
-	out := readFile("long.txt", 1, READ_DEFAULT_LIMIT, nil, nil, "")
+	writeFile(testConfig(), "long.txt", strings.Repeat("x", READ_MAX_LINE_CHARS+50), "")
+	out := readFile("long.txt", 1, testConfig().ReadDefaultLimit, nil, nil, "")
 	if !strings.Contains(out, "[truncated]") {
 		t.Fatalf("expected truncation: %q", out)
 	}
@@ -86,8 +87,8 @@ func TestReadFileLongLineTruncated(t *testing.T) {
 
 func TestEditFileUniqueReplace(t *testing.T) {
 	t.Chdir(t.TempDir())
-	writeFile("e.txt", "foo bar foo", "")
-	if got := editFile("e.txt", "foo bar", "baz", ""); got != "Edited e.txt" {
+	writeFile(testConfig(), "e.txt", "foo bar foo", "")
+	if got := editFile(testConfig(), "e.txt", "foo bar", "baz", ""); got != "Edited e.txt" {
 		t.Fatalf("editFile: %q", got)
 	}
 	if got := mustRead(t, "e.txt"); got != "baz foo" {
@@ -97,11 +98,11 @@ func TestEditFileUniqueReplace(t *testing.T) {
 
 func TestEditFileNotFoundAndAmbiguous(t *testing.T) {
 	t.Chdir(t.TempDir())
-	writeFile("e.txt", "foo foo", "")
-	if out := editFile("e.txt", "zzz", "y", ""); !strings.Contains(out, "not found") {
+	writeFile(testConfig(), "e.txt", "foo foo", "")
+	if out := editFile(testConfig(), "e.txt", "zzz", "y", ""); !strings.Contains(out, "not found") {
 		t.Fatalf("not found msg: %q", out)
 	}
-	if out := editFile("e.txt", "foo", "y", ""); !strings.Contains(out, "appears 2 times") {
+	if out := editFile(testConfig(), "e.txt", "foo", "y", ""); !strings.Contains(out, "appears 2 times") {
 		t.Fatalf("ambiguous msg: %q", out)
 	}
 }
@@ -109,7 +110,7 @@ func TestEditFileNotFoundAndAmbiguous(t *testing.T) {
 func TestWriteFileRejectsNoneBeforeTouchingExistingFile(t *testing.T) {
 	t.Chdir(t.TempDir())
 	mustWrite(t, "atomic.txt", "original-bytes")
-	out := RunTool(context.Background(), "write_file", map[string]any{"path": "atomic.txt", "content": nil}, "")
+	out := RunTool(context.Background(), testConfig(), "write_file", map[string]any{"path": "atomic.txt", "content": nil}, "")
 	s, _ := out.(string)
 	if !strings.HasPrefix(s, "Error:") {
 		t.Fatalf("want error, got %q", s)
@@ -127,7 +128,7 @@ func TestAtomicWriteFailurePreservesOriginalAndCleansTemp(t *testing.T) {
 		t.Skipf("chmod: %v", err)
 	}
 	defer os.Chmod(dir, 0o755)
-	out := writeFile(filepath.Join(dir, "atomic.txt"), "new", "")
+	out := writeFile(testConfig(), filepath.Join(dir, "atomic.txt"), "new", "")
 	if !strings.HasPrefix(out, "Error:") {
 		t.Skipf("environment allows writes in read-only dir: %q", out)
 	}
@@ -148,7 +149,7 @@ func TestAtomicReplaceFailurePreservesOriginalAndCleansTemp(t *testing.T) {
 	if err := os.Mkdir("atomic.txt", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out := writeFile("atomic.txt", "new", "")
+	out := writeFile(testConfig(), "atomic.txt", "new", "")
 	if !strings.HasPrefix(out, "Error:") {
 		t.Fatalf("want error, got %q", out)
 	}
@@ -169,7 +170,7 @@ func TestAtomicEditPreservesModeAndUntouchedCRLFBytes(t *testing.T) {
 	if err := os.Chmod("atomic.txt", 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if got := editFile("atomic.txt", "foo", "baz", ""); got != "Edited atomic.txt" {
+	if got := editFile(testConfig(), "atomic.txt", "foo", "baz", ""); got != "Edited atomic.txt" {
 		t.Fatalf("editFile: %q", got)
 	}
 	if got := mustRead(t, "atomic.txt"); got != "baz\r\nbar" {
@@ -196,7 +197,7 @@ func TestWriteFileReplacesSymlinkInsteadOfWritingTarget(t *testing.T) {
 	if err := os.Symlink("target.txt", "link.txt"); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if got := writeFile("link.txt", "new", ""); got != "Wrote 3 chars to link.txt" {
+	if got := writeFile(testConfig(), "link.txt", "new", ""); got != "Wrote 3 chars to link.txt" {
 		t.Fatalf("writeFile: %q", got)
 	}
 	if st, err := os.Lstat("link.txt"); err != nil || st.Mode()&os.ModeSymlink != 0 {
@@ -214,10 +215,10 @@ func TestWriteFileReplacesSymlinkInsteadOfWritingTarget(t *testing.T) {
 
 func TestBashEchoAndExitCode(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if got := RunBash(context.Background(), "echo hi", ""); got != "hi" {
+	if got := RunBash(context.Background(), testConfig(), "echo hi", ""); got != "hi" {
 		t.Fatalf("echo: %q", got)
 	}
-	out := RunBash(context.Background(), "echo oops >&2; exit 3", "")
+	out := RunBash(context.Background(), testConfig(), "echo oops >&2; exit 3", "")
 	if !strings.Contains(out, "oops") || !strings.Contains(out, "[exit code: 3]") {
 		t.Fatalf("stderr/exit: %q", out)
 	}
@@ -225,16 +226,16 @@ func TestBashEchoAndExitCode(t *testing.T) {
 
 func TestBashStdinClosedNoHang(t *testing.T) {
 	t.Chdir(t.TempDir())
-	if got := RunBash(context.Background(), "cat", ""); got != "(no output)" {
+	if got := RunBash(context.Background(), testConfig(), "cat", ""); got != "(no output)" {
 		t.Fatalf("cat should exit immediately: %q", got)
 	}
 }
 
 func TestBashTimeout(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &BASH_TIMEOUT)
-	BASH_TIMEOUT = 1 * time.Second
-	if out := RunBash(context.Background(), "sleep 5", ""); !strings.Contains(out, "timed out") {
+	cfg := testConfig()
+	cfg.BashTimeout = 1 * time.Second
+	if out := RunBash(context.Background(), cfg, "sleep 5", ""); !strings.Contains(out, "timed out") {
 		t.Fatalf("want timeout: %q", out)
 	}
 }
@@ -243,7 +244,7 @@ func TestBashCancelKillsProcess(t *testing.T) {
 	t.Chdir(t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan string, 1)
-	go func() { done <- RunBash(ctx, "sleep 30", "") }()
+	go func() { done <- RunBash(ctx, testConfig(), "sleep 30", "") }()
 	time.Sleep(200 * time.Millisecond)
 	t0 := time.Now()
 	cancel()
@@ -276,11 +277,11 @@ func TestBashTimeoutStopsProcessTreeAndPreservesPartialOutput(t *testing.T) {
 
 func TestBashTimeoutResultIncludesPartialOutput(t *testing.T) {
 	t.Chdir(t.TempDir())
-	saveGlobal(t, &BASH_TIMEOUT)
-	BASH_TIMEOUT = 200 * time.Millisecond
+	cfg := testConfig()
+	cfg.BashTimeout = 200 * time.Millisecond
 	command := "echo ready; bash -c 'sleep 0.8; echo late > late2.txt' & sleep 5"
 	t0 := time.Now()
-	out := RunBash(context.Background(), command, "")
+	out := RunBash(context.Background(), cfg, command, "")
 	if !strings.Contains(out, "ready") || !strings.Contains(out, "timed out") {
 		t.Fatalf("out: %q", out)
 	}
@@ -320,15 +321,15 @@ func TestTruncateBashOverflow(t *testing.T) {
 		lines[i] = fmt.Sprintf("l%d", i)
 	}
 	big := strings.Join(lines, "\n")
-	out := capOutput(big, BASH_MAX_CHARS, "bash", "")
+	out := capOutput(big, testConfig().BashMaxChars, "bash", "")
 	if !strings.Contains(out, "output truncated") {
 		t.Fatalf("notice missing")
 	}
 	if !strings.Contains(out, "l0") || !strings.Contains(out, "l4999") {
 		t.Fatalf("head/tail missing")
 	}
-	if runeLen(out) > BASH_MAX_CHARS {
-		t.Fatalf("budget exceeded: %d > %d", runeLen(out), BASH_MAX_CHARS)
+	if runeLen(out) > testConfig().BashMaxChars {
+		t.Fatalf("budget exceeded: %d > %d", runeLen(out), testConfig().BashMaxChars)
 	}
 	entries, _ := os.ReadDir(OVERFLOW_DIR)
 	var saved []string
@@ -373,8 +374,8 @@ func TestCleanupOutputs(t *testing.T) {
 func TestTruncateBashParallelUniqueFilenames(t *testing.T) {
 	t.Chdir(t.TempDir())
 	big := strings.Repeat("x\n", 5000)
-	capOutput(big, BASH_MAX_CHARS, "bash", "")
-	capOutput(big, BASH_MAX_CHARS, "bash", "")
+	capOutput(big, testConfig().BashMaxChars, "bash", "")
+	capOutput(big, testConfig().BashMaxChars, "bash", "")
 	entries, _ := os.ReadDir(OVERFLOW_DIR)
 	count := 0
 	for _, e := range entries {
@@ -411,7 +412,7 @@ func TestExtractImagePaths(t *testing.T) {
 }
 
 func TestMakeToolsSpecModes(t *testing.T) {
-	spec := makeToolsSpec(true, false)
+	spec := makeToolsSpec(true, false, 300)
 	hasView := false
 	for _, s := range spec {
 		if s.Function.Name == "view_image" {
@@ -424,7 +425,7 @@ func TestMakeToolsSpecModes(t *testing.T) {
 	if !hasView {
 		t.Fatalf("view_image missing in multimodal spec")
 	}
-	for _, s := range makeToolsSpec(false, false) {
+	for _, s := range makeToolsSpec(false, false, 300) {
 		if s.Function.Name == "view_image" {
 			t.Fatalf("view_image must be absent without multimodal")
 		}
@@ -432,13 +433,13 @@ func TestMakeToolsSpecModes(t *testing.T) {
 }
 
 func TestMakeToolsSpecWebGate(t *testing.T) {
-	for _, s := range makeToolsSpec(false, false) {
+	for _, s := range makeToolsSpec(false, false, 300) {
 		if s.Function.Name == "web_search" || s.Function.Name == "web_fetch" {
 			t.Fatalf("web tools must be gated off")
 		}
 	}
 	names := map[string]bool{}
-	for _, s := range makeToolsSpec(false, true) {
+	for _, s := range makeToolsSpec(false, true, 300) {
 		names[s.Function.Name] = true
 	}
 	if !names["web_search"] || !names["web_fetch"] {
@@ -447,9 +448,9 @@ func TestMakeToolsSpecWebGate(t *testing.T) {
 }
 
 func TestWebSearchRequiresKey(t *testing.T) {
-	saveGlobal(t, &tavilyAPIKey)
-	tavilyAPIKey = ""
-	if out := webSearch("test query", ""); !strings.Contains(out, "TAVILY_API_KEY") {
+	cfg := testConfig()
+	cfg.TavilyAPIKey = ""
+	if out := webSearch(cfg, "test query", ""); !strings.Contains(out, "TAVILY_API_KEY") {
 		t.Fatalf("out: %q", out)
 	}
 }
@@ -510,10 +511,10 @@ func TestWebFetchLargePageOverflow(t *testing.T) {
 }
 
 func TestRunToolDispatchErrors(t *testing.T) {
-	if out := RunTool(context.Background(), "nope", map[string]any{}, ""); !strings.Contains(strOfAny(out), "unknown tool") {
+	if out := RunTool(context.Background(), testConfig(), "nope", map[string]any{}, ""); !strings.Contains(strOfAny(out), "unknown tool") {
 		t.Fatalf("unknown tool: %v", out)
 	}
-	if out := RunTool(context.Background(), "read_file", map[string]any{}, ""); !strings.Contains(strOfAny(out), "missing required argument") {
+	if out := RunTool(context.Background(), testConfig(), "read_file", map[string]any{}, ""); !strings.Contains(strOfAny(out), "missing required argument") {
 		t.Fatalf("missing arg: %v", out)
 	}
 }
@@ -527,13 +528,13 @@ func TestCapOutputSingleLongLineWithinBudget(t *testing.T) {
 		}
 	}
 	big := strings.Repeat("x", 20000)
-	out := capOutput(big, BASH_MAX_CHARS, "bash", "")
-	if runeLen(out) > BASH_MAX_CHARS {
+	out := capOutput(big, testConfig().BashMaxChars, "bash", "")
+	if runeLen(out) > testConfig().BashMaxChars {
 		t.Fatalf("budget exceeded: %d", runeLen(out))
 	}
 	marked := "HEAD" + strings.Repeat("m", 19992) + "TAIL"
-	out2 := capOutput(marked, BASH_MAX_CHARS, "bash", "")
-	if runeLen(out2) > BASH_MAX_CHARS {
+	out2 := capOutput(marked, testConfig().BashMaxChars, "bash", "")
+	if runeLen(out2) > testConfig().BashMaxChars {
 		t.Fatalf("budget exceeded: %d", runeLen(out2))
 	}
 	if !strings.Contains(out2, "HEAD") || !strings.Contains(out2, "TAIL") {
@@ -565,7 +566,7 @@ func TestCapOutputSingleLongLineWithinBudget(t *testing.T) {
 }
 
 func TestCapOutputShortTextUnchanged(t *testing.T) {
-	if got := capOutput("small", BASH_MAX_CHARS, "bash", ""); got != "small" {
+	if got := capOutput("small", testConfig().BashMaxChars, "bash", ""); got != "small" {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -573,8 +574,8 @@ func TestCapOutputShortTextUnchanged(t *testing.T) {
 func TestCapOutputNoticeAndPathCountTowardBudget(t *testing.T) {
 	t.Chdir(t.TempDir())
 	big := strings.Repeat("y", 50000)
-	out := capOutput(big, BASH_MAX_CHARS, "bash", "")
-	if runeLen(out) > BASH_MAX_CHARS {
+	out := capOutput(big, testConfig().BashMaxChars, "bash", "")
+	if runeLen(out) > testConfig().BashMaxChars {
 		t.Fatalf("budget exceeded: %d", runeLen(out))
 	}
 	if !strings.Contains(out, "full output saved to") {
@@ -591,12 +592,12 @@ func TestRunBashStreamingMemoryBounded(t *testing.T) {
 		}
 	}
 	run := func(n int) string {
-		return RunBash(context.Background(), fmt.Sprintf(`python3 -c "print('z' * %d, end='')"`, n), "")
+		return RunBash(context.Background(), testConfig(), fmt.Sprintf(`python3 -c "print('z' * %d, end='')"`, n), "")
 	}
 	out := ""
 	out = run(500000)
 	run(5000000)
-	if runeLen(out) > BASH_MAX_CHARS+100 {
+	if runeLen(out) > testConfig().BashMaxChars+100 {
 		t.Fatalf("result not strictly bounded: %d", runeLen(out))
 	}
 	entries, _ := os.ReadDir(OVERFLOW_DIR)
@@ -629,10 +630,10 @@ func TestRunBashPartialOutputOnTimeoutAlsoSpilled(t *testing.T) {
 			before[e.Name()] = true
 		}
 	}
-	saveGlobal(t, &BASH_TIMEOUT)
-	BASH_TIMEOUT = 1 * time.Second
-	out := RunBash(context.Background(), `python3 -c "print('p' * 100000, end=''); import time; time.sleep(30)"`, "")
-	if runeLen(out) > BASH_MAX_CHARS+100 {
+	cfg := testConfig()
+	cfg.BashTimeout = 1 * time.Second
+	out := RunBash(context.Background(), cfg, `python3 -c "print('p' * 100000, end=''); import time; time.sleep(30)"`, "")
+	if runeLen(out) > testConfig().BashMaxChars+100 {
 		t.Fatalf("not bounded: %d", runeLen(out))
 	}
 	if !strings.Contains(out, "timed out") {
@@ -666,9 +667,9 @@ func TestReadFileCharRange(t *testing.T) {
 		sb.WriteString(fmt.Sprintf("%05d", i))
 	}
 	line := sb.String() // 30k chars, position-encoded
-	writeFile("one-line.txt", line, "")
+	writeFile(testConfig(), "one-line.txt", line, "")
 	co, cl := 10001, 100
-	out := readFile("one-line.txt", 1, READ_DEFAULT_LIMIT, &co, &cl, "")
+	out := readFile("one-line.txt", 1, testConfig().ReadDefaultLimit, &co, &cl, "")
 	if !strings.Contains(out, "[chars 10001–10100 of 30000]") {
 		t.Fatalf("header: %q", out[:60])
 	}
@@ -678,7 +679,7 @@ func TestReadFileCharRange(t *testing.T) {
 	if !strings.Contains(out, "continue with char_offset=10101") {
 		t.Fatalf("continue hint missing")
 	}
-	outLines := readFile("one-line.txt", 1, READ_DEFAULT_LIMIT, nil, nil, "")
+	outLines := readFile("one-line.txt", 1, testConfig().ReadDefaultLimit, nil, nil, "")
 	if !strings.Contains(outLines, "[truncated]") {
 		t.Fatalf("line mode should truncate")
 	}
@@ -689,9 +690,9 @@ func TestReadFileCharRange(t *testing.T) {
 
 func TestReadFileCharRangeTail(t *testing.T) {
 	t.Chdir(t.TempDir())
-	writeFile("t.txt", "abcdef", "")
+	writeFile(testConfig(), "t.txt", "abcdef", "")
 	co, cl := 4, 10
-	out := readFile("t.txt", 1, READ_DEFAULT_LIMIT, &co, &cl, "")
+	out := readFile("t.txt", 1, testConfig().ReadDefaultLimit, &co, &cl, "")
 	if !strings.Contains(out, "def") {
 		t.Fatalf("tail slice: %q", out)
 	}
@@ -718,11 +719,11 @@ func TestFileToolsResolveAgainstExplicitRoot(t *testing.T) {
 	t.Chdir(t.TempDir())
 	proj := t.TempDir()
 	mustWrite(t, filepath.Join(proj, "x.txt"), "rooted")
-	out := RunTool(context.Background(), "read_file", map[string]any{"path": "x.txt"}, proj)
+	out := RunTool(context.Background(), testConfig(), "read_file", map[string]any{"path": "x.txt"}, proj)
 	if !strings.Contains(strOfAny(out), "rooted") {
 		t.Fatalf("read via root: %v", out)
 	}
-	r := RunTool(context.Background(), "write_file", map[string]any{"path": "sub/new.txt", "content": "abc"}, proj)
+	r := RunTool(context.Background(), testConfig(), "write_file", map[string]any{"path": "sub/new.txt", "content": "abc"}, proj)
 	if !strings.HasPrefix(strOfAny(r), "Wrote ") {
 		t.Fatalf("write via root: %v", r)
 	}
@@ -741,7 +742,7 @@ func TestBashRunsInRootCwd(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(proj, "marker.txt"), "here")
-	out := RunBash(context.Background(), "cat marker.txt && pwd", proj)
+	out := RunBash(context.Background(), testConfig(), "cat marker.txt && pwd", proj)
 	if !strings.Contains(out, "here") || !strings.Contains(out, proj) {
 		t.Fatalf("root cwd: %q", out)
 	}
@@ -750,7 +751,7 @@ func TestBashRunsInRootCwd(t *testing.T) {
 func TestBashDefaultCwdUnchanged(t *testing.T) {
 	t.Chdir(t.TempDir())
 	mustWrite(t, "local-marker.txt", "x")
-	if out := RunBash(context.Background(), "cat local-marker.txt", ""); !strings.Contains(out, "x") {
+	if out := RunBash(context.Background(), testConfig(), "cat local-marker.txt", ""); !strings.Contains(out, "x") {
 		t.Fatalf("default cwd: %q", out)
 	}
 }
@@ -762,7 +763,7 @@ func TestOverflowWrittenUnderRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	big := strings.Repeat("z", 20000)
-	out := capOutput(big, BASH_MAX_CHARS, "bash", proj)
+	out := capOutput(big, testConfig().BashMaxChars, "bash", proj)
 	if !strings.Contains(out, "full output saved to") {
 		t.Fatalf("notice missing")
 	}
@@ -790,27 +791,24 @@ func TestPathEscapeOutsideRootAllowedButExplicit(t *testing.T) {
 	if err := os.MkdirAll(proj, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out := RunTool(context.Background(), "read_file", map[string]any{"path": outside}, proj)
+	out := RunTool(context.Background(), testConfig(), "read_file", map[string]any{"path": outside}, proj)
 	if !strings.Contains(strOfAny(out), "out") {
 		t.Fatalf("absolute path read: %v", out)
 	}
 }
 
 func TestSetCtxBudgetScalesToolLimits(t *testing.T) {
-	oldBASH, oldRead, oldSpec := BASH_MAX_CHARS, READ_DEFAULT_LIMIT, TOOLS_SPEC
-	t.Cleanup(func() {
-		BASH_MAX_CHARS, READ_DEFAULT_LIMIT, TOOLS_SPEC = oldBASH, oldRead, oldSpec
-	})
-	SetCtxBudget(49152)
-	if BASH_MAX_CHARS != 8000 || READ_DEFAULT_LIMIT != 300 {
-		t.Fatalf("small budget: %d / %d", BASH_MAX_CHARS, READ_DEFAULT_LIMIT)
+	cfg := testConfig()
+	cfg.SetCtxBudget(49152)
+	if cfg.BashMaxChars != 8000 || cfg.ReadDefaultLimit != 300 {
+		t.Fatalf("small budget: %d / %d", cfg.BashMaxChars, cfg.ReadDefaultLimit)
 	}
-	SetCtxBudget(1000000)
-	if BASH_MAX_CHARS != 64000 || READ_DEFAULT_LIMIT != 1000 {
-		t.Fatalf("large budget: %d / %d", BASH_MAX_CHARS, READ_DEFAULT_LIMIT)
+	cfg.SetCtxBudget(1000000)
+	if cfg.BashMaxChars != 64000 || cfg.ReadDefaultLimit != 1000 {
+		t.Fatalf("large budget: %d / %d", cfg.BashMaxChars, cfg.ReadDefaultLimit)
 	}
 	var desc string
-	for _, s := range TOOLS_SPEC {
+	for _, s := range cfg.ToolsSpec {
 		if s.Function.Name == "read_file" {
 			desc = s.Function.Parameters.Properties["limit"].Description
 		}
@@ -818,5 +816,4 @@ func TestSetCtxBudgetScalesToolLimits(t *testing.T) {
 	if !strings.Contains(desc, "Default 1000") {
 		t.Fatalf("read_file limit description not updated: %q", desc)
 	}
-	SetCtxBudget(49152) // restore defaults for the other tests
 }

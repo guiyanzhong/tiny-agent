@@ -55,11 +55,6 @@ type scannedSkill struct {
 }
 
 var (
-	availableSkills     = map[string]skillEntry{}
-	availableSkillOrder []string
-)
-
-var (
 	skillFrontmatterRe = regexp.MustCompile(`(?s)^---\s*\n(.*?)\n---\s*\n`)
 	skillNameRe        = regexp.MustCompile(`(?m)^name:\s*(.+)$`)
 	skillDescRe        = regexp.MustCompile(`(?m)^description:\s*(.*)$`)
@@ -121,7 +116,7 @@ func scanSkillsDir(root string) []scannedSkill {
 
 // skillCatalog scans built-in, user, and project skills; the prompt keeps only name/description.
 // On a name collision the later root wins: built-in < user < project.
-func skillCatalog(root string) string {
+func (c *Config) skillCatalog(root string) string {
 	base := root
 	if base == "" {
 		if wd, err := os.Getwd(); err == nil {
@@ -147,8 +142,8 @@ func skillCatalog(root string) string {
 			found[sk.name] = skillEntry{path: sk.path, description: sk.description, source: r.source}
 		}
 	}
-	availableSkills = found
-	availableSkillOrder = order
+	c.skills = found
+	c.skillOrder = order
 	if len(found) == 0 {
 		return ""
 	}
@@ -161,8 +156,8 @@ func skillCatalog(root string) string {
 }
 
 // loadSkill reads a single skill already discovered in a directory; arbitrary path reads refused.
-func loadSkill(name string) string {
-	entry, ok := availableSkills[name]
+func (c *Config) loadSkill(name string) string {
+	entry, ok := c.skills[name]
 	if !ok {
 		return fmt.Sprintf("Error: unknown skill %s. Use only a skill listed in the system prompt.", pyQuote(name))
 	}
@@ -179,7 +174,7 @@ func loadSkill(name string) string {
 
 // loadAgentsMd loads project-level AGENTS.md (root defaults to process cwd).
 // Priority: <root>/.tiny-agent/AGENTS.md > <root>/AGENTS.md > ~/.tiny-agent/AGENTS.md
-func loadAgentsMd(root string) string {
+func (c *Config) loadAgentsMd(root string) string {
 	base := root
 	if base == "" {
 		if wd, err := os.Getwd(); err == nil {
@@ -189,7 +184,7 @@ func loadAgentsMd(root string) string {
 	candidates := []string{
 		filepath.Join(base, ".tiny-agent", "AGENTS.md"),
 		filepath.Join(base, "AGENTS.md"),
-		filepath.Join(TINY_AGENT_DIR, "AGENTS.md"),
+		filepath.Join(c.Home, "AGENTS.md"),
 	}
 	for _, p := range candidates {
 		st, err := os.Stat(p)
@@ -215,11 +210,11 @@ func loadAgentsMd(root string) string {
 }
 
 // loadGlobalMemory appends the user-level memory file ~/.tiny-agent/MEMORY.md to the system prompt.
-func loadGlobalMemory() string {
-	if !MEMORY_ENABLED {
+func (c *Config) loadGlobalMemory() string {
+	if !c.MemoryEnabled {
 		return ""
 	}
-	path := filepath.Join(TINY_AGENT_DIR, "MEMORY.md")
+	path := filepath.Join(c.Home, "MEMORY.md")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ""
@@ -235,11 +230,11 @@ func loadGlobalMemory() string {
 	return fmt.Sprintf("\n\nMemory from %s (what you have learned about this user across projects):\n%s", path, content)
 }
 
-// systemPrompt generates the system prompt from current CTX_BUDGET and vision capability,
+// SystemPrompt generates the system prompt from the current context budget and vision capability,
 // appending the skill catalog, project AGENTS.md and global memory.
-func systemPrompt(root string) string {
-	return makeSystemPrompt(CTX_BUDGET, MULTIMODAL, MODEL, MEMORY_ENABLED) +
-		skillCatalog(root) + loadAgentsMd(root) + loadGlobalMemory()
+func (c *Config) SystemPrompt(root string) string {
+	return makeSystemPrompt(c.CtxBudget, c.Multimodal, c.Model, c.MemoryEnabled) +
+		c.skillCatalog(root) + c.loadAgentsMd(root) + c.loadGlobalMemory()
 }
 
 // ---------- history echo ----------
@@ -367,7 +362,7 @@ func echoMessages(msgs []Message, lastN int, out IO, injectedIndexes map[int]boo
 // ---------- restore session ----------
 
 // restoreSession loads a session file, repairs missing receipts, restores usage stats and echoes recent messages.
-func restoreSession(target string, logger *SessionLogger, out IO) ([]Message, error) {
+func restoreSession(cfg *Config, target string, logger *SessionLogger, out IO, status *Status) ([]Message, error) {
 	meta, restored, injected := logger.LoadDetailed(target)
 	if len(restored) == 0 {
 		return nil, fmt.Errorf("session file is empty or has an unrecognized format")
@@ -389,14 +384,14 @@ func restoreSession(target string, logger *SessionLogger, out IO) ([]Message, er
 		}
 	}
 	logger.ProjectRoot = root
-	STATUS.PromptTokens = 0
-	STATUS.CachedTokens = 0
-	STATUS.Messages = len(restored)
-	STATUS.TotalRounds = 0
-	STATUS.TotalCalls = 0
-	STATUS.TotalPrompt = 0
-	STATUS.TotalCompletion = 0
-	STATUS.TotalCached = 0
+	status.PromptTokens = 0
+	status.CachedTokens = 0
+	status.Messages = len(restored)
+	status.TotalRounds = 0
+	status.TotalCalls = 0
+	status.TotalPrompt = 0
+	status.TotalCompletion = 0
+	status.TotalCached = 0
 	steps, runs := logger.LoadUsages(target)
 	keys := make([]int, 0, len(runs))
 	for k := range runs {
@@ -405,7 +400,7 @@ func restoreSession(target string, logger *SessionLogger, out IO) ([]Message, er
 	sort.Ints(keys)
 	for _, k := range keys {
 		r := runs[k]
-		adoptRunUsage(STATUS, runUsageData{
+		adoptRunUsage(status, runUsageData{
 			Model: r.Model, Steps: r.Steps, Prompt: r.Prompt, Completion: r.Completion,
 			Cached: r.Cached, Reasoning: r.Reasoning, Ctx: r.Ctx, CtxBudget: r.CtxBudget,
 			Estimated: r.Estimated, Dur: r.Dur, MsgIndex: k,
@@ -419,14 +414,14 @@ func restoreSession(target string, logger *SessionLogger, out IO) ([]Message, er
 			}
 		}
 		last := steps[maxK]
-		STATUS.PromptTokens = last.Prompt
-		STATUS.CompletionTokens = last.Completion
-		STATUS.CachedTokens = last.Cached
+		status.PromptTokens = last.Prompt
+		status.CompletionTokens = last.Completion
+		status.CachedTokens = last.Cached
 	}
 	out.Write(fmt.Sprintf("  [restored %d messages: %s; recent messages echoed below]", len(restored), filepath.Base(target)), "")
-	echoMessages(restored, RESUME_PRINT_N, out, injected)
-	if model, ok := meta["model"].(string); ok && model != "" && model != MODEL {
-		out.Write(fmt.Sprintf("  [note: session was created with model=%s, current=%s; prefix cache may be invalidated]", model, MODEL), "warn")
+	echoMessages(restored, cfg.ResumePrintN, out, injected)
+	if model, ok := meta["model"].(string); ok && model != "" && model != cfg.Model {
+		out.Write(fmt.Sprintf("  [note: session was created with model=%s, current=%s; prefix cache may be invalidated]", model, cfg.Model), "warn")
 	}
 	return restored, nil
 }
@@ -434,8 +429,8 @@ func restoreSession(target string, logger *SessionLogger, out IO) ([]Message, er
 // ---------- `!cmd` direct shell ----------
 
 // shellDirect runs a shell command directly for the user; output does not enter model context.
-func shellDirect(ctx context.Context, command string, out IO) {
-	text, rc, status := RunShellCollect(ctx, command, SHELL_TIMEOUT, "")
+func shellDirect(ctx context.Context, cfg *Config, command string, out IO) {
+	text, rc, status := RunShellCollect(ctx, command, cfg.ShellTimeout, "")
 	if ctx.Err() != nil {
 		out.Write("  [interrupted]", "warn")
 		return
@@ -449,7 +444,7 @@ func shellDirect(ctx context.Context, command string, out IO) {
 		out.Write(strings.Join(lines, "\n"), "")
 	}
 	if status == "timeout" {
-		out.Write(fmt.Sprintf("  [command timed out after %ss; process tree stopped]", secondsText(SHELL_TIMEOUT)), "warn")
+		out.Write(fmt.Sprintf("  [command timed out after %ss; process tree stopped]", secondsText(cfg.ShellTimeout)), "warn")
 		return
 	}
 	if text == "" {
@@ -473,6 +468,7 @@ type replInput interface {
 // termReplInput is the real terminal input: a liner prompt (line editing, history,
 // tab completion) plus a SIGINT channel for interrupting a running turn.
 type termReplInput struct {
+	cfg    *Config
 	l      *liner.State
 	hist   *os.File
 	reader *bufio.Reader // fallback for non-terminal stdin
@@ -480,13 +476,13 @@ type termReplInput struct {
 	out    io.Writer
 }
 
-func newTermReplInput() *termReplInput {
-	t := &termReplInput{sigCh: make(chan os.Signal, 1), out: os.Stdout}
+func newTermReplInput(cfg *Config) *termReplInput {
+	t := &termReplInput{cfg: cfg, sigCh: make(chan os.Signal, 1), out: os.Stdout}
 	signal.Notify(t.sigCh, os.Interrupt)
 	if liner.TerminalSupported() {
 		l := liner.NewLiner()
 		l.SetCtrlCAborts(true)
-		l.SetCompleter(replCompleter)
+		l.SetCompleter(func(text string) []string { return replCompleter(cfg, text) })
 		// history lives next to the project (same location the Python version used)
 		histPath := filepath.Join(".tiny-agent", "history")
 		_ = os.MkdirAll(filepath.Dir(histPath), 0o755)
@@ -502,14 +498,14 @@ func newTermReplInput() *termReplInput {
 }
 
 // replCompleter returns full-line replacement candidates for the text typed so far.
-func replCompleter(text string) []string {
+func replCompleter(cfg *Config, text string) []string {
 	text = strings.TrimLeft(text, " \t")
 	switch {
 	case strings.HasPrefix(text, "/skill "):
 		typed := strings.TrimPrefix(text, "/skill ")
-		skillCatalog("") // refresh newly added user skills
+		cfg.skillCatalog("") // refresh newly added user skills
 		out := []string{}
-		for _, name := range availableSkillOrder {
+		for _, name := range cfg.skillOrder {
 			if strings.HasPrefix(name, typed) {
 				out = append(out, "/skill "+name)
 			}
@@ -518,7 +514,7 @@ func replCompleter(text string) []string {
 	case strings.HasPrefix(text, "/resume "):
 		typed := strings.TrimPrefix(text, "/resume ")
 		out := []string{}
-		files := (&SessionLogger{}).ListSessions(TINY_AGENT_DIR)
+		files := (&SessionLogger{}).ListSessions(cfg.Home)
 		for i, p := range files {
 			_ = p
 			if i >= 10 {
@@ -603,13 +599,13 @@ func runTurnInterruptible(client ChatClient, session *Session, input string, out
 	}
 }
 
-func shellDirectInterruptible(cmd string, out IO, in replInput) {
+func shellDirectInterruptible(cfg *Config, cmd string, out IO, in replInput) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shellDirect(ctx, cmd, out)
+		shellDirect(ctx, cfg, cmd, out)
 	}()
 	var sig <-chan os.Signal
 	if in != nil {
@@ -623,8 +619,7 @@ func shellDirectInterruptible(cmd string, out IO, in replInput) {
 	}
 }
 
-func readPasteLines(in replInput) string {
-	out := newStdIO()
+func readPasteLines(in replInput, out IO) string {
 	out.Write("  [paste mode, empty line to submit]", "")
 	lines := []string{}
 	for {
@@ -650,6 +645,7 @@ func lineCount(path string) int {
 
 // replLoop is the REPL main loop: read input → dispatch command / run a turn.
 func replLoop(client ChatClient, session *Session, out IO, in replInput, sysPrompt string) {
+	cfg := session.Cfg
 	for {
 		line, ok := in.Prompt("you> ")
 		if !ok {
@@ -663,7 +659,7 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 		if strings.HasPrefix(userInput, "!") {
 			cmd := strings.TrimSpace(userInput[1:])
 			if cmd != "" {
-				shellDirectInterruptible(cmd, out, in)
+				shellDirectInterruptible(cfg, cmd, out, in)
 			}
 			continue
 		}
@@ -679,21 +675,21 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 			continue
 		}
 		if userInput == "/skill" || strings.HasPrefix(userInput, "/skill ") {
-			skillCatalog("") // refresh newly added user skills without changing the current system prompt
+			cfg.skillCatalog("") // refresh newly added user skills without changing the current system prompt
 			name := strings.TrimSpace(strings.TrimPrefix(userInput, "/skill"))
 			if name == "" {
-				if len(availableSkills) == 0 {
+				if len(cfg.skills) == 0 {
 					out.Write("  [no skills found]", "")
 				} else {
 					out.Write("  Available skills (use /skill <name> to load):", "")
-					for _, skillName := range availableSkillOrder {
-						e := availableSkills[skillName]
+					for _, skillName := range cfg.skillOrder {
+						e := cfg.skills[skillName]
 						out.Write(fmt.Sprintf("  %-24s %s [%s]", skillName, e.description, e.source), "")
 					}
 				}
 				continue
 			}
-			loaded := loadSkill(name)
+			loaded := cfg.loadSkill(name)
 			if strings.HasPrefix(loaded, "Error:") {
 				out.Write(fmt.Sprintf("  [%s]", loaded), "")
 				continue
@@ -703,30 +699,29 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 			if session.Logger != nil {
 				session.Logger.Message(msg, true)
 			}
-			STATUS.Messages = len(session.Messages)
+			session.Status.Messages = len(session.Messages)
 			out.Write(fmt.Sprintf("  [skill loaded: %s]", name), "")
 			continue
 		}
 		if userInput == "/status" {
 			out.Write(fmt.Sprintf("  base=%s  model=%s  ctx=%d  pressure=%.0f%%  messages=%d",
-				BASE_URL, MODEL, CTX_BUDGET, PRESSURE_RATIO*100, len(session.Messages)), "")
+				cfg.BaseURL, cfg.Model, cfg.CtxBudget, cfg.PressureRatio()*100, len(session.Messages)), "")
 			continue
 		}
 		if userInput == "/detect" {
 			out.Write("  [detect: re-detecting llama-server model & context]", "")
-			dctx, dmodel := detectServerProps(BASE_URL, 3*time.Second)
+			dctx, dmodel := detectServerProps(cfg.BaseURL, 3*time.Second)
 			if dctx == nil && (dmodel == nil || *dmodel == "") {
 				out.Write("  [detect failed, keeping current settings]", "")
 			} else {
 				if dctx != nil {
-					CTX_BUDGET = *dctx
-					PRESSURE_RATIO = adaptivePressureRatio(*dctx)
-					SetCtxBudget(CTX_BUDGET)
+					cfg.CtxBudget = *dctx
+					cfg.SetCtxBudget(cfg.CtxBudget)
 				}
 				if dmodel != nil && *dmodel != "" {
-					MODEL = *dmodel
+					cfg.Model = *dmodel
 				}
-				out.Write(fmt.Sprintf("  detect OK: model=%s  ctx=%d  pressure=%.0f%%", MODEL, CTX_BUDGET, PRESSURE_RATIO*100), "")
+				out.Write(fmt.Sprintf("  detect OK: model=%s  ctx=%d  pressure=%.0f%%", cfg.Model, cfg.CtxBudget, cfg.PressureRatio()*100), "")
 				if len(session.Messages) > 2 {
 					out.Write("  [note: current session still active; /new is recommended to fit the new context]", "")
 				}
@@ -735,7 +730,7 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 		}
 		if userInput == "/resume" || strings.HasPrefix(userInput, "/resume ") {
 			arg := strings.TrimSpace(strings.TrimPrefix(userInput, "/resume"))
-			files := session.Logger.ListSessions(TINY_AGENT_DIR)
+			files := session.Logger.ListSessions(cfg.Home)
 			if arg == "" {
 				if len(files) == 0 {
 					out.Write("  [no sessions to restore]", "")
@@ -782,7 +777,7 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 				out.Write("  [no matching session found]", "")
 				continue
 			}
-			restored, err := restoreSession(target, session.Logger, out)
+			restored, err := restoreSession(cfg, target, session.Logger, out, session.Status)
 			if err != nil {
 				out.Write(fmt.Sprintf("  [failed to read: %v]", err), "")
 				continue
@@ -793,12 +788,12 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 		}
 		if userInput == "/new" {
 			wd, _ := os.Getwd()
-			newPrompt := systemPrompt(wd)
+			newPrompt := cfg.SystemPrompt(wd)
 			session.Messages = []Message{{Role: "system", Content: TextContent(newPrompt)}}
-			session.Logger.Start(newPrompt, wd)
-			STATUS.PromptTokens = 0
-			STATUS.CachedTokens = 0
-			STATUS.Messages = len(session.Messages)
+			session.Logger.Start(cfg, newPrompt, wd)
+			session.Status.PromptTokens = 0
+			session.Status.CachedTokens = 0
+			session.Status.Messages = len(session.Messages)
 			notesPath := "NOTES.md"
 			notesLoaded := false
 			if st, err := os.Stat(notesPath); err == nil && !st.IsDir() && st.Size() > 0 {
@@ -812,7 +807,7 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 						"Continue from where we left off and execute the next concrete step.\n\n--- " + notesPath + " ---\n" + notes)}
 					session.Messages = append(session.Messages, msg)
 					session.Logger.Message(msg, true)
-					STATUS.Messages = len(session.Messages)
+					session.Status.Messages = len(session.Messages)
 					notesLoaded = true
 					out.Write(fmt.Sprintf("  [auto-restored from %s (%d chars)]", notesPath, runeLen(notes)), "")
 				}
@@ -825,7 +820,7 @@ func replLoop(client ChatClient, session *Session, out IO, in replInput, sysProm
 			continue
 		}
 		if userInput == "/paste" {
-			userInput = strings.TrimSpace(readPasteLines(in))
+			userInput = strings.TrimSpace(readPasteLines(in, out))
 			if userInput == "" {
 				continue
 			}
@@ -906,14 +901,14 @@ func createTarGz(backup, srcDir, arcBase string) error {
 
 // migrateSessions moves <sourceRoot>/.tiny-agent/sessions/ into the global ~/.tiny-agent/sessions/.
 // tar backup before moving; meta gets root=sourceRoot backfilled; same-name files skipped.
-func migrateSessions(sourceRoot string) {
+func migrateSessions(cfg *Config, sourceRoot string) {
 	srcDir := filepath.Join(sourceRoot, ".tiny-agent", "sessions")
 	if st, err := os.Stat(srcDir); err != nil || !st.IsDir() {
 		fmt.Printf("nothing to migrate: %s does not exist\n", srcDir)
 		return
 	}
-	_ = os.MkdirAll(TINY_AGENT_DIR, 0o755)
-	dstDir := filepath.Join(TINY_AGENT_DIR, "sessions")
+	_ = os.MkdirAll(cfg.Home, 0o755)
+	dstDir := filepath.Join(cfg.Home, "sessions")
 	_ = os.MkdirAll(dstDir, 0o755)
 	backup := filepath.Join(sourceRoot, ".tiny-agent", "sessions-backup-"+time.Now().Format("20060102-150405")+".tar.gz")
 	_ = createTarGz(backup, srcDir, "sessions")
