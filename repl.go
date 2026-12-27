@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/peterh/liner"
 )
 
 // REPL commands (starting with /)
@@ -468,42 +470,119 @@ type replInput interface {
 	Signals() <-chan os.Signal
 }
 
-// termReplInput is the real terminal input: cooked-mode line reading + SIGINT channel.
+// termReplInput is the real terminal input: a liner prompt (line editing, history,
+// tab completion) plus a SIGINT channel for interrupting a running turn.
 type termReplInput struct {
-	reader *bufio.Reader
+	l      *liner.State
+	hist   *os.File
+	reader *bufio.Reader // fallback for non-terminal stdin
 	sigCh  chan os.Signal
 	out    io.Writer
 }
 
 func newTermReplInput() *termReplInput {
-	t := &termReplInput{reader: bufio.NewReader(os.Stdin), sigCh: make(chan os.Signal, 1), out: os.Stdout}
+	t := &termReplInput{sigCh: make(chan os.Signal, 1), out: os.Stdout}
 	signal.Notify(t.sigCh, os.Interrupt)
+	if liner.TerminalSupported() {
+		l := liner.NewLiner()
+		l.SetCtrlCAborts(true)
+		l.SetCompleter(replCompleter)
+		// history lives next to the project (same location the Python version used)
+		histPath := filepath.Join(".tiny-agent", "history")
+		_ = os.MkdirAll(filepath.Dir(histPath), 0o755)
+		if f, err := os.OpenFile(histPath, os.O_RDWR|os.O_CREATE, 0o644); err == nil {
+			_, _ = l.ReadHistory(f)
+			t.hist = f
+		}
+		t.l = l
+	} else {
+		t.reader = bufio.NewReader(os.Stdin)
+	}
 	return t
 }
 
-func (t *termReplInput) Prompt(prompt string) (string, bool) {
-	fmt.Fprint(t.out, prompt)
-	type res struct {
-		line string
-		err  error
+// replCompleter returns full-line replacement candidates for the text typed so far.
+func replCompleter(text string) []string {
+	text = strings.TrimLeft(text, " \t")
+	switch {
+	case strings.HasPrefix(text, "/skill "):
+		typed := strings.TrimPrefix(text, "/skill ")
+		skillCatalog("") // refresh newly added user skills
+		out := []string{}
+		for _, name := range availableSkillOrder {
+			if strings.HasPrefix(name, typed) {
+				out = append(out, "/skill "+name)
+			}
+		}
+		return out
+	case strings.HasPrefix(text, "/resume "):
+		typed := strings.TrimPrefix(text, "/resume ")
+		out := []string{}
+		files := (&SessionLogger{}).ListSessions(TINY_AGENT_DIR)
+		for i, p := range files {
+			_ = p
+			if i >= 10 {
+				break
+			}
+			num := fmt.Sprintf("%d", i+1)
+			if strings.HasPrefix(num, typed) {
+				out = append(out, "/resume "+num)
+			}
+		}
+		return out
+	case strings.HasPrefix(text, "/"):
+		out := []string{}
+		for _, cmd := range commands {
+			if strings.HasPrefix(cmd, text) {
+				out = append(out, cmd)
+			}
+		}
+		return out
 	}
-	ch := make(chan res, 1)
-	go func() {
+	return nil
+}
+
+func (t *termReplInput) Prompt(prompt string) (string, bool) {
+	if t.l == nil {
+		// non-terminal fallback: plain cooked-mode line reading
+		fmt.Fprint(t.out, prompt)
 		line, err := t.reader.ReadString('\n')
-		ch <- res{line, err}
-	}()
-	select {
-	case <-t.sigCh:
-		return "", false // Ctrl+C at prompt = exit
-	case r := <-ch:
-		if r.err != nil && r.line == "" {
+		if err != nil && line == "" {
 			return "", false
 		}
-		return strings.TrimRight(r.line, "\r\n"), true
+		return strings.TrimRight(line, "\r\n"), true
 	}
+	line, err := t.l.Prompt(prompt)
+	if err != nil {
+		// ErrPromptAborted (Ctrl+C) and io.EOF (Ctrl+D) at the prompt both mean exit
+		return "", false
+	}
+	line = strings.TrimRight(line, "\r\n")
+	if prompt == "you> " && strings.TrimSpace(line) != "" {
+		t.l.AppendHistory(line)
+		if t.hist != nil {
+			if _, err := t.hist.Seek(0, io.SeekStart); err == nil {
+				_ = t.hist.Truncate(0)
+				_, _ = t.l.WriteHistory(t.hist)
+			}
+		}
+	}
+	return line, true
 }
 
 func (t *termReplInput) Signals() <-chan os.Signal { return t.sigCh }
+
+// Close restores the terminal and closes the history file.
+func (t *termReplInput) Close() {
+	if t.l != nil {
+		t.l.Close()
+		t.l = nil
+	}
+	if t.hist != nil {
+		_ = t.hist.Close()
+		t.hist = nil
+	}
+}
 
 // runTurnInterruptible runs one turn in a goroutine; a signal cancels its context.
 func runTurnInterruptible(client ChatClient, session *Session, input string, out IO, in replInput, compact bool) string {

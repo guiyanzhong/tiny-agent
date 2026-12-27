@@ -121,6 +121,7 @@ func runLineMode(client ChatClient, session *Session, out IO, sysPrompt, initial
 		}
 	}
 	replLoop(client, session, out, in, sysPrompt)
+	in.Close()
 	out.Shutdown()
 }
 

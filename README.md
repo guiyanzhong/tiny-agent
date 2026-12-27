@@ -18,10 +18,11 @@ The constraints become design principles:
 | **Files as memory** | PLAN.md / NOTES.md carry state across sessions instead of relying on a huge context window |
 | **One process, one session, one loop** | Parallelism is the operating system's job (run more processes); scheduling is cron's job |
 | **OpenAI-compatible interface** | Works with llama.cpp, vLLM, Ollama, or any compatible endpoint — no vendor lock-in |
-| **CLI-first** | Pipes, exit codes, and scripts are first-class; the web UI is just a single-session view of the same loop |
+| **CLI-first** | Pipes, exit codes, and scripts are first-class; no web UI — compose with the OS (multiplexers, cron) instead |
 
-The whole harness is five small Python files with no framework and no build step.
+The whole harness is ten small Go files in one package with no framework and a single `go build`.
 You can read the entire thing in an afternoon — that's a feature.
+(The original Python implementation is kept in `legacy-python/` for reference only.)
 
 ## Quickstart
 
@@ -33,12 +34,10 @@ Qwen3-class GGUF with a 32K–64K context, but any compatible endpoint works.
 # 1. Start your model server (example: llama.cpp)
 llama-server -m /path/to/model.gguf --port 8080 -c 49152
 
-# 2. Install tiny-agent
+# 2. Build tiny-agent (Go 1.27+; a single static binary)
 git clone <this-repo>
 cd tiny-agent
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
+go build -o ~/bin/tiny-agent .
 
 # 3. Point it at your server (one-time)
 mkdir -p ~/.tiny-agent
@@ -49,15 +48,15 @@ ENVEOF
 
 # 4. Run it in the directory you want to work in
 cd ~/some-project
-python /path/to/tiny-agent/agent.py "write unit tests for utils.py"
+tiny-agent "write unit tests for utils.py"
 ```
 
-A launcher script on your `$PATH` (a one-line wrapper) makes step 4 just `tiny-agent`.
+(`go install .` puts the binary on `$GOBIN` just the same.)
 
 ## The constitution
 
 > **tiny-agent = one process, one session, one agent loop. The ledger is persistent
-> and resumable. CLI is the first citizen; web is a single-session view of the same loop.
+> and resumable. CLI is the first citizen.
 > Cross-session parallelism belongs to the operating system (multiple processes);
 > scheduling belongs to the system cron (+ one-shot tasks).**
 
@@ -77,10 +76,9 @@ its working directory in its first line, and resuming the session resumes the di
 **Interactive REPL** — start in any project directory:
 
 ```
-tiny-agent                     # interactive
-tiny-agent "initial task"      # interactive, seeded with a task
-tiny-agent --resume            # pick a past session to continue
-tiny-agent --web               # local web UI: same loop, browser view
+tiny-agent                          # interactive
+tiny-agent "initial task"           # interactive, seeded with a task
+tiny-agent --resume <session.jsonl> # continue a past session
 ```
 
 Interactive commands: `/new` `/resume` `/compact` `/paste` `/skill` `/status` `/detect` `/help` `/exit`
