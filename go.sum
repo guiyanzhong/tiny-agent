@@ -1,0 +1,4 @@
+github.com/creack/pty v1.1.24 h1:bJrF4RRfyJnbTJqzRLHzcGaZK1NeM5kTC9jGgovnR1s=
+github.com/creack/pty v1.1.24/go.mod h1:08sCNb52WyoAwi2QDyzUCTgcvVFhUzewun7wtTfvcwE=
+golang.org/x/image v0.49.0 h1:Qtqdy1fMtVp/Lg1555q6Xv/m6KmImY62ehi5b+qsbxI=
+golang.org/x/image v0.49.0/go.mod h1:Z/n6QWDp5NMaE+pq/cGnoSYXTDNMrrvXbw32qa2azgM=
